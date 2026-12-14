@@ -241,6 +241,8 @@ Cloudflare Pages 会自动识别 `dist/_worker.js` 并启用 Advanced Mode，无
 
 支持伏羲bin文件格式的Token批量导入。
 
+已有 Android 游戏备份的用户可以用[离线转换脚本](tools/android-backup/README.md)从 ZIP 或已解压目录生成 BIN。多账号备份会为每个账号分别生成一个文件。
+
 #### 导入步骤
 1. 进入 **Token管理** 页面
 2. 选择导入方式：
