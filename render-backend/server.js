@@ -1,3 +1,6 @@
+/* eslint-disable perfectionist/sort-imports -- ./lib/env.js 必须先执行（先加载 .env），顺序不能交给自动排序 */
+// 先加载 .env：后面那些在模块顶层读 process.env 的文件（authStore / authToken / syncStore）才拿得到值
+import "./lib/env.js";
 import { Buffer } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,14 +11,31 @@ import cors from "cors";
 /**
  * XYZW 游戏自动化后端 - Express + Supabase + Render
  */
-import dotenv from "dotenv";
 import express from "express";
 import cron from "node-cron";
 import { createApiKeyMiddleware } from "./lib/apiKeyAuth.js";
+import { listAuthLogDates, logAuth, readAuthLogs } from "./lib/authLog.js";
+import {
+  changePassword,
+  createUser,
+  deleteUser,
+  findUser,
+  isExpired,
+  listUsers,
+  publicUser,
+  touchLogin,
+  updateUser,
+  verifyPassword,
+} from "./lib/authStore.js";
+import { clientIp, readUserToken, signToken, verifyToken } from "./lib/authToken.js";
 import { GameClient } from "./lib/gameClient.js";
 import { PushingRunner } from "./lib/pushingRunner.js";
-
-dotenv.config();
+import {
+  createSyncCode,
+  peekSyncCode,
+  redeemSyncCode,
+  SyncError,
+} from "./lib/syncStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -26,6 +46,9 @@ function sleep(ms) {
 
 const app = express();
 app.use(cors());
+// 同步码请求会带 BIN（base64，单账号可达数十 KB，100 个账号就上 MB），
+// 必须排在全局 1mb 解析器之前单独放宽，否则创建同步码直接 413。
+app.use("/api/sync", express.json({ limit: "8mb" }));
 // 前端埋点会上报 WS 报文（base64 后单条可达数十 KB），默认 100kb 会直接 413，
 // 这里放宽到 1mb；路由内部仍按 FRONTEND_LOG_MAX_BATCH 限制条数。
 app.use(express.json({ limit: "1mb" }));
@@ -574,14 +597,342 @@ app.get("/frontend-log/recent", (req, res) => {
 // Every API route uses the same credentials; /health remains public.
 /**
  * 后台推关执行器：循环跑在 Node 里，浏览器只负责展示。
- * 状态全部在内存，进程重启即清空，不自动续推。
+ * 状态会落盘（render-backend/data/pushing-state.json），重启后自动续推。
  */
 const pushingRunner = new PushingRunner({
   log: (level, source, message, meta) => addLog(level, source, message, meta),
   loadTokens,
 });
 
+// 恢复上次未跑完的推关（重启 / 发版更新后继续，不用重新点）
+pushingRunner.restore().catch((error) => {
+  console.error("[pushing] 恢复推关状态失败:", error?.message || error);
+});
+
+// pm2 restart 发的是 SIGINT：先把状态刷盘再退出，避免丢掉最后几秒的进度
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => {
+    try {
+      pushingRunner.flushNow();
+    } finally {
+      process.exit(0);
+    }
+  });
+}
+
+// ==================== 用户认证（白名单） ====================
+// 登录验证开关，优先级：环境变量 REQUIRE_LOGIN > config.json.requireLogin > 默认 true
+// config.json 由使用者直接改，不需要重启参数；环境变量只用于临时覆盖
+const AUTH_CONFIG = (() => {
+  try {
+    return JSON.parse(
+      fs.readFileSync(new URL("./config.json", import.meta.url), "utf8"),
+    );
+  } catch {
+    return {};
+  }
+})();
+let REQUIRE_LOGIN = (() => {
+  if (process.env.REQUIRE_LOGIN !== undefined) {
+    return process.env.REQUIRE_LOGIN !== "0";
+  }
+  if (typeof AUTH_CONFIG.requireLogin === "boolean") {
+    return AUTH_CONFIG.requireLogin;
+  }
+  return true;
+})();
+console.log(
+  `[auth] 登录验证: ${REQUIRE_LOGIN ? "开启" : "关闭"}` +
+    (process.env.REQUIRE_LOGIN !== undefined
+      ? "（来自环境变量 REQUIRE_LOGIN）"
+      : "（来自 config.json）"),
+);
+
+function requireUser(req, res, next) {
+  const payload = verifyToken(readUserToken(req));
+  if (!payload) return res.status(401).json({ error: "未登录或登录已过期" });
+  const user = findUser(payload.username);
+  if (!user) return res.status(401).json({ error: "账号不存在" });
+  if (!user.enabled) return res.status(403).json({ error: "账号已被停用" });
+  if (isExpired(user)) {
+    return res.status(403).json({ error: "账号已过期，请联系管理员续期" });
+  }
+  // 改过密码后 epoch 会 +1，旧 token 立刻失效
+  if ((payload.epoch ?? 0) !== Number(user.tokenEpoch || 0)) {
+    return res.status(401).json({ error: "登录状态已失效，请重新登录" });
+  }
+  req.authUser = publicUser(user);
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "需要管理员权限" });
+  }
+  next();
+}
+
+app.post("/auth/login", (req, res) => {
+  const { username, password } = req.body || {};
+  const ip = clientIp(req);
+  const ua = req.header("user-agent") || "";
+  const user = findUser(username);
+
+  if (!user || !verifyPassword(user, String(password || ""))) {
+    logAuth({
+      action: "login_fail",
+      username,
+      ip,
+      ua,
+      ok: false,
+      reason: user ? "密码错误" : "用户不存在",
+    });
+    return res.status(401).json({ error: "用户名或密码错误" });
+  }
+  if (!user.enabled) {
+    logAuth({ action: "login_fail", username, ip, ua, ok: false, reason: "账号已停用" });
+    return res.status(403).json({ error: "账号已被停用，请联系管理员" });
+  }
+  if (isExpired(user)) {
+    logAuth({
+      action: "login_fail",
+      username,
+      ip,
+      ua,
+      ok: false,
+      reason: `账号已过期（${user.expireAt}）`,
+    });
+    const until = new Date(user.expireAt).toLocaleDateString("zh-CN");
+    return res
+      .status(403)
+      .json({ error: `账号已于 ${until} 过期，请联系管理员续期` });
+  }
+
+  const token = signToken({
+    username: user.username,
+    role: user.role,
+    epoch: Number(user.tokenEpoch || 0),
+  });
+  touchLogin(user.username, ip);
+  logAuth({ action: "login", username: user.username, ip, ua, ok: true });
+  res.json({ token, user: publicUser(user) });
+});
+
+/**
+ * 部署探测：前端启动时用它判断「这套部署到底有没有后端」。
+ * 纯静态托管（GitHub Pages / OSS / 只放 dist 的 nginx）会把这个路径回退成
+ * index.html，前端据此跳过登录流程；返回 JSON 则说明账户体系可用。
+ */
+app.get("/auth/probe", (req, res) => {
+  res.json({
+    ok: true,
+    requireLogin: REQUIRE_LOGIN,
+    auth: "on",
+    time: new Date().toISOString(),
+  });
+});
+
+/** 读取当前登录验证开关（管理员） */
+app.get("/auth/config", requireUser, requireAdmin, (req, res) => {
+  res.json({ requireLogin: REQUIRE_LOGIN });
+});
+
+/** 切换登录验证开关（管理员）：写回 config.json，立即生效 */
+app.patch("/auth/config", requireUser, requireAdmin, (req, res) => {
+  const next = req.body?.requireLogin;
+  if (typeof next !== "boolean") {
+    return res.status(400).json({ error: "requireLogin 必须是布尔值" });
+  }
+  const file = new URL("./config.json", import.meta.url);
+  let current = {};
+  try {
+    current = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    current = {};
+  }
+  current.requireLogin = next;
+  try {
+    fs.writeFileSync(file, `${JSON.stringify(current, null, 2)}\n`, "utf8");
+  } catch (error) {
+    return res
+      .status(500)
+      .json({ error: `写入 config.json 失败：${error.message}` });
+  }
+  REQUIRE_LOGIN = next;
+  logAuth({
+    action: "config",
+    username: req.authUser?.username || "-",
+    ip: clientIp(req),
+    ua: req.headers["user-agent"] || "",
+    ok: true,
+    reason: `requireLogin=${next}`,
+  });
+  console.log(`[auth] 登录验证已切换为: ${next ? "开启" : "关闭"}`);
+  res.json({ requireLogin: REQUIRE_LOGIN });
+});
+
+app.get("/auth/me", requireUser, (req, res) => {
+  res.json({ user: req.authUser });
+});
+
+// 自助修改密码：普通用户也允许；校验原密码，成功后旧 token 全部失效
+app.post("/auth/change-password", requireUser, (req, res) => {
+  const { oldPassword, newPassword } = req.body || {};
+  try {
+    changePassword(req.authUser.username, oldPassword, newPassword);
+    logAuth({
+      action: "password_change",
+      username: req.authUser.username,
+      ip: clientIp(req),
+      ua: req.header("user-agent") || "",
+      ok: true,
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    logAuth({
+      action: "password_change",
+      username: req.authUser.username,
+      ip: clientIp(req),
+      ua: req.header("user-agent") || "",
+      ok: false,
+      reason: error.message,
+    });
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.post("/auth/logout", requireUser, (req, res) => {
+  logAuth({
+    action: "logout",
+    username: req.authUser.username,
+    ip: clientIp(req),
+    ua: req.header("user-agent") || "",
+    ok: true,
+  });
+  res.json({ ok: true });
+});
+
+app.get("/auth/users", requireUser, requireAdmin, (req, res) => {
+  res.json({ users: listUsers() });
+});
+
+app.post("/auth/users", requireUser, requireAdmin, (req, res) => {
+  try {
+    const user = createUser(req.body || {});
+    logAuth({
+      action: "user_create",
+      username: req.authUser.username,
+      ip: clientIp(req),
+      ok: true,
+      reason: `创建 ${user.username}`,
+    });
+    res.json({ user });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.patch("/auth/users/:username", requireUser, requireAdmin, (req, res) => {
+  try {
+    const user = updateUser(req.params.username, req.body || {});
+    logAuth({
+      action: "user_update",
+      username: req.authUser.username,
+      ip: clientIp(req),
+      ok: true,
+      reason: `修改 ${user.username}`,
+    });
+    res.json({ user });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.delete("/auth/users/:username", requireUser, requireAdmin, (req, res) => {
+  try {
+    deleteUser(req.params.username);
+    logAuth({
+      action: "user_delete",
+      username: req.authUser.username,
+      ip: clientIp(req),
+      ok: true,
+      reason: `删除 ${req.params.username}`,
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get("/auth/logs", requireUser, requireAdmin, (req, res) => {
+  const date = String(req.query.date || "");
+  const limit = Number(req.query.limit) || 500;
+  res.json({
+    dates: listAuthLogDates(),
+    logs: readAuthLogs({ date: date || undefined, limit }),
+  });
+});
+
+// ==================== 跨端同步码 ====================
+// 放在 apiKey 中间件之前：前端只带 x-user-token，不带 x-api-key。
+// token 只在服务器内存/加密文件里短暂停留（默认 10 分钟、一次性）。
+function handleSyncError(res, error) {
+  if (error instanceof SyncError) {
+    return res.status(error.status).json({ error: error.message });
+  }
+  console.error("[sync]", error);
+  return res.status(500).json({ error: "同步服务异常" });
+}
+
+app.post("/api/sync/create", requireUser, (req, res) => {
+  try {
+    const result = createSyncCode(req.authUser.username, req.body?.tokens);
+    logAuth({
+      action: "sync_create",
+      username: req.authUser.username,
+      ip: clientIp(req),
+      ok: true,
+      reason: `${result.count} 个账号`,
+    });
+    res.json(result);
+  } catch (error) {
+    handleSyncError(res, error);
+  }
+});
+
+app.get("/api/sync/info", requireUser, (req, res) => {
+  try {
+    res.json(peekSyncCode(req.query.code, req.authUser.username));
+  } catch (error) {
+    handleSyncError(res, error);
+  }
+});
+
+app.post("/api/sync/redeem", requireUser, (req, res) => {
+  try {
+    const { tokens } = redeemSyncCode(
+      req.body?.code,
+      req.authUser.username,
+    );
+    logAuth({
+      action: "sync_redeem",
+      username: req.authUser.username,
+      ip: clientIp(req),
+      ok: true,
+      reason: `${tokens.length} 个账号`,
+    });
+    res.json({ tokens });
+  } catch (error) {
+    handleSyncError(res, error);
+  }
+});
+
 app.use("/api", createApiKeyMiddleware());
+// 业务接口额外要求登录（用户 token 走 x-user-token，不和 API Key 抢 Authorization）
+// 动态判断：后台可以在运行时切换登录验证，无需重启
+app.use("/api", (req, res, next) =>
+  REQUIRE_LOGIN ? requireUser(req, res, next) : next(),
+);
 
 // 未配置 Supabase 时（例如本地只想收前端日志），业务接口直接给出明确原因。
 // 不依赖数据库的接口（内存日志、任务定义、前端日志文件）放行。
@@ -743,6 +1094,9 @@ app.get("/api/task-definitions", (req, res) => {
 // ============ 后台推关 ============
 
 /** 开始推关：{ tokenIds: [], options: { maxRetries, maxLevel, maxConsecutiveErrors } } */
+// 后台推关会常驻在服务器上跑，只对管理员开放；普通用户走浏览器端前端操作
+app.use("/api/pushing", requireAdmin);
+
 app.post("/api/pushing/start", async (req, res) => {
   const { tokenIds, tokens, options } = req.body || {};
   const hasIds = Array.isArray(tokenIds) && tokenIds.length > 0;
@@ -793,8 +1147,10 @@ app.get("/api/pushing/logs", (req, res) => {
 
 // 本地默认 3001：3000 被 Vite dev server 占用（见 vite.config.js）
 const PORT = process.env.PORT || 3001;
+// HOST 默认 0.0.0.0（本地开发直连）；生产由 nginx 反代，设为 127.0.0.1 不对外暴露
+const HOST = process.env.HOST || "0.0.0.0";
 init().then(() => {
-  app.listen(PORT, () => {
-    addLog("INFO", "server", `监听端口 ${PORT}`);
+  app.listen(PORT, HOST, () => {
+    addLog("INFO", "server", `监听 ${HOST}:${PORT}`);
   });
 });

@@ -52,16 +52,28 @@
                 <n-button size="small" @click="showTasksModal = true">
                   查看定时任务
                 </n-button>
-                <n-button size="small" @click="exportConfig">
-                  导出配置
-                </n-button>
-                <n-upload
-                  :show-file-list="false"
-                  accept=".json"
-                  :custom-request="importConfig"
+                <n-dropdown
+                  :options="configActionOptions"
+                  trigger="click"
+                  @select="handleConfigAction"
                 >
-                  <n-button size="small">导入配置</n-button>
-                </n-upload>
+                  <n-button size="small">
+                    <template #icon>
+                      <n-icon>
+                        <Settings />
+                      </n-icon>
+                    </template>
+                    其他配置
+                  </n-button>
+                </n-dropdown>
+                <!-- 导入用的隐藏文件选择器，由下拉里的「导入配置」触发 -->
+                <input
+                  ref="configFileInput"
+                  type="file"
+                  accept=".json"
+                  style="display: none"
+                  @change="onConfigFileChange"
+                />
               </div>
               <div
                 class="setting-item"
@@ -395,6 +407,15 @@
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
                   一键黑市采购
+                </n-button>
+                <n-button
+                  size="small"
+                  type="primary"
+                  ghost
+                  @click="store_purchaseByPlan"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  按计划采购
                 </n-button>
                 <n-button
                   size="small"
@@ -758,6 +779,81 @@
                 尝试领取额外次数（`nightmare_claimturnrewardtimes`）→ 领到就继续
                 roll，领不到就结束。周上限 8 次，每通一关多 1 次。
               </div>
+            </n-tab-pane>
+            <n-tab-pane name="star" tab="星级">
+              <n-space>
+                <n-button
+                  size="small"
+                  @click="batchStarChallengeReward"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  一键领奖并转盘
+                </n-button>
+              </n-space>
+              <div class="pkroom-hint">
+                流程：`nmext_getinfo` 读三色寻宝次数 → `nmext_claimstarreward`
+                领星级进度奖励（本周已领则跳过）→ 按
+                铜(36997)/银(36998)/金(36999) 顺序用 `nmext_drawturntable`
+                把次数全部转掉，每次间隔 1 秒。
+                金盘没次数时提示「挑战阎罗获得寻宝次数」，不发请求。
+              </div>
+            </n-tab-pane>
+
+            <n-tab-pane name="activity" tab="活动">
+              <n-space vertical :size="10">
+                <n-space>
+                  <n-checkbox v-model:checked="activityOptions.sign">
+                    活动签到
+                  </n-checkbox>
+                  <n-checkbox v-model:checked="activityOptions.warOrder">
+                    通行证（任务+奖励）
+                  </n-checkbox>
+                  <n-checkbox v-model:checked="activityOptions.draw">
+                    抽奖（机枢珠）
+                  </n-checkbox>
+                  <n-checkbox v-model:checked="activityOptions.cumulative">
+                    累抽奖励
+                  </n-checkbox>
+                </n-space>
+                <n-space>
+                  <n-button
+                    size="small"
+                    type="primary"
+                    @click="batchActivityAll(activityOptions)"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    一键当前活动
+                  </n-button>
+                  <span class="pkroom-hint">
+                    活动 id 按当天日期推导（261211 = 26/12/11），签到 id =
+                    日期+5
+                  </span>
+                </n-space>
+                <n-space>
+                  <n-popconfirm
+                    positive-text="全部抽完"
+                    negative-text="取消"
+                    @positive-click="batchActivityDrawAll()"
+                  >
+                    <template #trigger>
+                      <n-button
+                        size="small"
+                        type="warning"
+                        :disabled="isRunning || selectedTokens.length === 0"
+                      >
+                        全部抽完（最后一天用）
+                      </n-button>
+                    </template>
+                    确认把所有机枢珠抽完？只建议在活动最后一天使用。
+                  </n-popconfirm>
+                </n-space>
+                <div class="pkroom-hint">
+                  流程：activity_claimsignreward 签到 → activity_get 取 warOrder
+                  actId → warOrder 任务逐个 warordertaskclaim + 通行证奖励 →
+                  activity_getlotteryinfo 读机枢珠/累抽次数 → 十连优先 →
+                  按档位领 activity_claimlotterycumulative（135 起逐档 +1）
+                </div>
+              </n-space>
             </n-tab-pane>
           </n-tabs>
         </n-card>
@@ -3117,6 +3213,7 @@ import {
   calculateMonthProgress,
   calculateNextExecutionTime,
   calculateNextRuns,
+  createTasksActivity,
   createTasksApex,
   createTasksArena,
   createTasksBottle,
@@ -3129,6 +3226,7 @@ import {
   createTasksLegacy,
   createTasksNightmareReward,
   createTasksPkRoom,
+  createTasksStarChallenge,
   createTasksStore,
   createTasksTower,
   createTasksXuanwuBlessing,
@@ -3149,6 +3247,9 @@ import {
 } from "@/utils/batch/blackMarketConfig";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
+import { isSameGameValue } from "@/utils/gameValue.js";
+
+import { attachTokenBins, restoreTokenBins } from "@/utils/tokenBinBackup";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
 
@@ -3262,15 +3363,21 @@ const getCurrentActivityWeek = computed(() => {
 
 const isWeirdTowerActivityOpen = computed(() => {
   if (getCurrentActivityWeek.value !== "黑市周") return false;
-
+  /**
+   * 怪异塔比常规周期提前 30 分钟关闭：关的是**本轮黑市周结束前**那 30 分钟
+   * （黑市周周 5 12:00 开始 → 下周五 11:30 关）。
+   *
+   * 之前这里只判断「今天是不是周五」，结果把黑市周**开始**的那个周五也当成结束日，
+   * 于是周五 12:00 之后按钮一直是灰的（活动刚开始就点不了）。
+   */
   const now = new Date();
-  const day = now.getDay();
-  const hour = now.getHours();
-  // 如果是周五，必须在12点之后
-  if (day === 5) {
-    return hour >= 12;
-  }
-  return true;
+  const start = new Date("2025-12-12T12:00:00");
+  const weekMs = 7 * 24 * 60 * 60 * 1000;
+  const cycleMs = 3 * weekMs;
+  const pos =
+    (((now.getTime() - start.getTime()) % cycleMs) + cycleMs) % cycleMs;
+  const weekEnd = new Date(now.getTime() - pos + weekMs);
+  return now.getTime() < weekEnd.getTime() - 30 * 60 * 1000;
 });
 
 /**
@@ -3293,6 +3400,9 @@ const warGuessSchedule = computed(() => {
   );
 });
 
+/** 兜底用的截止时刻（无赛程时）：19:55 */
+const WAR_GUESS_DEFAULT_CLOSE = 19 * 3600 + 55 * 60;
+
 /**
  * 助威截止时间（当天秒数）。
  * 游戏内倒计时显示到开赛前 5 分钟（fightTime 20:00 → 19:55 截止），
@@ -3301,29 +3411,61 @@ const warGuessSchedule = computed(() => {
 const warGuessCloseSeconds = (schedule) => {
   const fight = Number(schedule?.fightTime);
   if (Number.isFinite(fight) && fight > 300) return fight - 300;
-  return 19 * 3600 + 55 * 60; // 兜底 19:55
+  return WAR_GUESS_DEFAULT_CLOSE;
+};
+
+/**
+ * 今天是否本月最后一个周日。
+ *
+ * 玩家侧规则：月赛在「当月第四场周赛（每周六）结束后的那个周日」20:00 开打，
+ * 也就是每月最后一个周日。赛程表偶尔滞后或录错（如 12 月的 endDate），
+ * 这时按这条规则兜底，避免决赛日按钮点不了、白白错过 5 分钟窗口。
+ * @param {Date} date 待判断日期
+ * @returns {boolean} 是否本月最后一个周日
+ */
+const isLastSundayOfMonth = (date) => {
+  if (date.getDay() !== 0) return false;
+  const lastDayOfMonth = new Date(
+    date.getFullYear(),
+    date.getMonth() + 1,
+    0,
+  ).getDate();
+  return date.getDate() + 7 > lastDayOfMonth;
+};
+
+/** 下个月最后一个周日（用于提示文案） */
+const nextLastSunday = () => {
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  while (d.getDay() !== 0) d.setDate(d.getDate() - 1);
+  return d;
 };
 
 const isWarGuessActivityOpen = computed(() => {
-  const schedule = warGuessSchedule.value;
-  if (!schedule) return false;
   const now = new Date();
   const seconds =
     now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
-  return seconds < warGuessCloseSeconds(schedule);
+  const schedule = warGuessSchedule.value;
+  // 1) 赛程表优先：今天的 endDate 就是决赛日
+  if (schedule) return seconds < warGuessCloseSeconds(schedule);
+  // 2) 赛程表没有今天的记录时，按「每月最后一个周日」兜底
+  return isLastSundayOfMonth(now) && seconds < WAR_GUESS_DEFAULT_CLOSE;
 });
 
 const warGuessActivityTip = computed(() => {
   if (isWarGuessActivityOpen.value) return "";
+  const pad = (n) => String(n).padStart(2, "0");
   const schedule = warGuessSchedule.value;
   if (schedule) {
     const close = warGuessCloseSeconds(schedule);
-    const hh = String(Math.floor(close / 3600)).padStart(2, "0");
-    const mm = String(Math.floor((close % 3600) / 60)).padStart(2, "0");
+    const hh = pad(Math.floor(close / 3600));
+    const mm = pad(Math.floor((close % 3600) / 60));
     return `月赛助威已截止（${schedule.endDate} ${hh}:${mm}）`;
   }
   const now = new Date();
-  const pad = (n) => String(n).padStart(2, "0");
+  if (isLastSundayOfMonth(now)) {
+    return "月赛助威已截止（今天 19:55 截止，20:00 开赛）";
+  }
   const today = `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())}`;
   const next = Object.values(apexScheduleMap)
     .filter(
@@ -3333,11 +3475,14 @@ const warGuessActivityTip = computed(() => {
         String(item.endDate) > today,
     )
     .sort((a, b) => String(a.endDate).localeCompare(String(b.endDate)))[0];
-  if (!next) return "当前没有月赛赛程，暂时无法助威";
-  const close = warGuessCloseSeconds(next);
-  const hh = String(Math.floor(close / 3600)).padStart(2, "0");
-  const mm = String(Math.floor((close % 3600) / 60)).padStart(2, "0");
-  return `月赛助威仅在决赛日 ${next.endDate} ${hh}:${mm} 前开放`;
+  if (next) {
+    const close = warGuessCloseSeconds(next);
+    const hh = pad(Math.floor(close / 3600));
+    const mm = pad(Math.floor((close % 3600) / 60));
+    return `月赛助威仅在决赛日 ${next.endDate} ${hh}:${mm} 前开放`;
+  }
+  const d = nextLastSunday();
+  return `月赛助威仅在每月最后一个周日（${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}）20:00 前开放`;
 });
 
 const selectedTokens = ref([]);
@@ -4214,7 +4359,7 @@ const deselectAllTasks = () => {
 // ======================
 
 // Export all tokens and scheduled tasks configuration
-const exportConfig = () => {
+const exportConfig = async () => {
   try {
     // Get all valid token IDs
     const validTokenIds = new Set(tokens.value.map((t) => t.id));
@@ -4246,10 +4391,10 @@ const exportConfig = () => {
       }
     });
 
-    const exportData = {
-      version: "1.1",
-      exportTime: new Date().toISOString(),
-      tokens: tokens.value.map((t) => ({
+    // 带上 combUser / 角色信息（刷新 token 要用），并把 IndexedDB 里的 BIN 内嵌进来，
+    // 这样换设备导入后还能直接刷新，不必重新扫码/BIN 获取
+    const tokensWithBins = await attachTokenBins(
+      tokens.value.map((t) => ({
         id: t.id,
         name: t.name,
         token: t.token,
@@ -4258,10 +4403,21 @@ const exportConfig = () => {
         remark: t.remark,
         importMethod: t.importMethod,
         sourceUrl: t.sourceUrl,
+        combUser: t.combUser || null,
+        serverId: t.serverId ?? null,
+        roleId: t.roleId ?? null,
+        roleIndex: t.roleIndex ?? null,
+        avatar: t.avatar || "",
         upgradedToPermanent: true,
         upgradedAt: t.upgradedAt,
         updatedAt: t.updatedAt,
       })),
+    );
+
+    const exportData = {
+      version: "1.1",
+      exportTime: new Date().toISOString(),
+      tokens: tokensWithBins,
       scheduledTasks: filteredScheduledTasks,
       batchSettings: {
         boxCount: batchSettings.boxCount,
@@ -4294,8 +4450,11 @@ const exportConfig = () => {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
+    const binCount = tokensWithBins.filter((t) => t.bin).length;
     message.success(
-      `导出成功: ${exportData.tokens.length} 个账号, ${exportData.scheduledTasks.length} 个定时任务`,
+      `导出成功: ${exportData.tokens.length} 个账号${
+        binCount ? `（含 ${binCount} 份 BIN）` : ""
+      }, ${exportData.scheduledTasks.length} 个定时任务`,
     );
   } catch (error) {
     console.error("Export failed:", error);
@@ -4304,8 +4463,34 @@ const exportConfig = () => {
 };
 
 // Import tokens and scheduled tasks configuration
+const configActionOptions = [
+  { label: "导出配置", key: "export" },
+  { label: "导入配置", key: "import" },
+];
+const configFileInput = ref(null);
+
+/** 「其他配置」下拉：导出直接执行，导入走隐藏的 file input */
+const handleConfigAction = (key) => {
+  if (key === "export") exportConfig();
+  else if (key === "import") configFileInput.value?.click();
+};
+
+const onConfigFileChange = async (event) => {
+  const file = event.target.files?.[0];
+  // 清空，保证同一个文件再选一次也能触发
+  event.target.value = "";
+  if (!file) return;
+  await importConfig({ file });
+};
+
 const importConfig = async ({ file }) => {
   try {
+    // 触发来源有两个：隐藏 input 给的是原生 File，n-upload 给的是 UploadFile（包了 .file）
+    const rawFile = file?.file ?? file;
+    if (!rawFile) {
+      message.error("没有读取到文件");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
@@ -4326,6 +4511,9 @@ const importConfig = async ({ file }) => {
 
         // Import tokens
         if (Array.isArray(importData.tokens)) {
+          // 先把文件里内嵌的 BIN 写回 IndexedDB，否则导入后点「刷新」会提示缺少 BIN
+          restoreTokenBins(importData.tokens).catch(() => {});
+
           importData.tokens.forEach((token) => {
             // Check if token already exists
             const exists = gameTokens.value.some(
@@ -4342,8 +4530,15 @@ const importConfig = async ({ file }) => {
                 server: token.server || "",
                 wsUrl: token.wsUrl || null,
                 remark: token.remark || "",
-                importMethod: "import",
+                // 保留原始导入方式，刷新时要按它选分支
+                importMethod: token.importMethod || "import",
                 sourceUrl: token.sourceUrl || null,
+                // 刷新 token 需要的字段
+                combUser: token.combUser || null,
+                serverId: token.serverId ?? null,
+                roleId: token.roleId ?? null,
+                roleIndex: token.roleIndex ?? null,
+                avatar: token.avatar || "",
                 upgradedToPermanent: true,
                 upgradedAt: token.upgradedAt || null,
                 updatedAt: token.updatedAt || new Date().toISOString(),
@@ -4400,7 +4595,7 @@ const importConfig = async ({ file }) => {
         message.error("解析配置文件失败");
       }
     };
-    reader.readAsText(file.file);
+    reader.readAsText(rawFile);
   } catch (error) {
     console.error("Import failed:", error);
     message.error(`导入失败: ${error.message}`);
@@ -4741,6 +4936,9 @@ function getScheduledTask(taskName) {
     batchApexClaimTasks,
     batchApexVote,
     batchNightmareReward,
+    batchStarChallengeReward,
+    batchActivityAll,
+    batchActivityDrawAll,
     claimHangUpRewards,
     batchAddHangUpTime,
     resetBottles,
@@ -4768,6 +4966,7 @@ function getScheduledTask(taskName) {
     legion_storebuygoods,
     store_syncpurchaseconfig,
     store_purchase,
+    store_purchaseByPlan,
     collection_claimfreereward,
     batchLegacyClaim,
     batchLegacyGiftSendEnhanced,
@@ -6228,6 +6427,7 @@ const {
   legionStoreBuySkinCoins,
   store_syncpurchaseconfig,
   store_purchase,
+  store_purchaseByPlan,
   collection_claimfreereward,
 } = tasksStore;
 
@@ -6242,6 +6442,16 @@ const { batchAppointPkRoom } = tasksPkRoom;
 
 const tasksNightmareReward = createTasksNightmareReward(createTaskDeps());
 const { batchNightmareReward } = tasksNightmareReward;
+const tasksStarChallenge = createTasksStarChallenge(createTaskDeps());
+const { batchStarChallengeReward } = tasksStarChallenge;
+const activityOptions = ref({
+  sign: true,
+  warOrder: true,
+  draw: true,
+  cumulative: true,
+});
+const tasksActivity = createTasksActivity(createTaskDeps());
+const { batchActivityAll, batchActivityDrawAll } = tasksActivity;
 
 const tasksApex = createTasksApex(createTaskDeps());
 const { batchApexGuess, batchApexClaimTasks, batchApexVote } = tasksApex;
@@ -6767,6 +6977,67 @@ const stopBatch = () => {
     flex-direction: column;
     align-items: flex-start;
     gap: 4px;
+  }
+
+  /* 页头里的内联 flex 挡住了换行，窄屏下标题会被挤成竖排，这里强制纵向 */
+  .page-header > div:first-child {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    width: 100%;
+    gap: 8px !important;
+  }
+
+  .page-header h2 {
+    font-size: 18px;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  /* 定时任务信息条：允许换行 */
+  .page-header > div:first-child > div {
+    flex-wrap: wrap !important;
+    width: 100%;
+    gap: 8px !important;
+    padding: 8px 10px !important;
+  }
+
+  /* 执行按钮组：换行，别溢出右侧 */
+  .page-header > div:nth-child(2) {
+    flex-wrap: wrap !important;
+    width: 100%;
+    gap: 8px !important;
+  }
+
+  .page-header > div:nth-child(2) :deep(.n-button) {
+    flex: 1 1 auto;
+  }
+
+  /* 批量功能的按钮组：n-space 默认 nowrap，窄屏会挤成一坨 */
+  :deep(.n-tab-pane .n-space) {
+    flex-wrap: wrap !important;
+    width: 100%;
+  }
+
+  /* 功能页签（日常/副本/宝库/怪异塔/资源/月度）可左右滑动，别被裁掉 */
+  :deep(.n-tabs-nav-scroll-content) {
+    overflow-x: auto !important;
+    scrollbar-width: none;
+  }
+
+  :deep(.n-tabs-nav-scroll-content)::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 账号列表压成单列，账号名不再折成两行 */
+  .token-list-card :deep(.n-grid) {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* 定时任务那一排按钮（新增/查看/导出/导入）横向排不下会溢出，允许换行 */
+  .page-header > div:first-child > div > div:last-child {
+    flex-wrap: wrap !important;
+    width: 100%;
+    gap: 8px !important;
   }
 
   /* 批量功法残卷赠送样式 */

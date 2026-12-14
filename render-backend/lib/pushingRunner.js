@@ -9,15 +9,42 @@
  * 流程（与前端 runOneBattle 一致）：
  *   fight_calcleveltime 取本场战斗时长 → 等待 → fight_level 结算 → 胜利升级 / 失败重试
  *
- * 状态全部放在内存：进程重启即清空，不自动续推（避免异常后反复开打消耗次数）。
+ * 状态会落盘到 `render-backend/data/pushing-state.json`（可用 PUSH_STATE_FILE 覆盖）：
+ * 后端重启 / 发版更新后，原来在跑的账号会自动续推，不用重新点一遍。
+ * - 只有 running / connecting 的账号会被续推；
+ * - 用户手动停止、达到上限（done）、异常暂停（paused/error）的账号只保留状态，不自动开打；
+ * - 状态文件超过 12 小时没更新则视为陈旧，不再自动续推（避免隔天开机突然开打）。
  */
 import { Buffer } from "node:buffer";
+import fs from "node:fs";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { GameClient } from "./gameClient.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 每个账号保留的日志条数 */
 const LOG_KEEP = 500;
+
+/** 落盘时每个账号保留的日志条数（够还原上下文即可，别把文件写太大） */
+const PERSIST_LOG_KEEP = 100;
+
+/** 状态落盘路径（默认 data/ 已被 .gitignore 忽略） */
+const DEFAULT_STATE_FILE =
+  process.env.PUSH_STATE_FILE ||
+  path.join(__dirname, "..", "data", "pushing-state.json");
+
+/** 落盘格式版本 */
+const STATE_VERSION = 1;
+
+/** 脏数据合并写盘的间隔 */
+const FLUSH_INTERVAL_MS = 2000;
+
+/** 超过这个时长没更新过的状态不再自动续推 */
+const RESUME_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
 /** 连续异常达到这个次数就重连一次 */
 const RECONNECT_AFTER_ERRORS = 5;
@@ -60,14 +87,24 @@ export class PushingRunner {
    * @param {object} deps
    * @param {(level: string, source: string, message: string, extra?: object) => void} deps.log 全局日志
    * @param {() => Promise<Array<object>>} deps.loadTokens 读取 token 列表
+   * @param {string} [deps.stateFile] 状态落盘路径（默认 render-backend/data/pushing-state.json）
    */
-  constructor({ log, loadTokens }) {
+  constructor({ log, loadTokens, stateFile }) {
     this.log = log || (() => {});
     this.loadTokens = loadTokens;
     /** @type {Map<string, object>} tokenId → 运行态 */
     this.runs = new Map();
     /** 每个 token 的日志游标自增 */
     this.seq = 0;
+    /** 推关状态落盘文件 */
+    this.stateFile = stateFile || DEFAULT_STATE_FILE;
+    /** 有变更待落盘 */
+    this.dirty = false;
+    /** 上次落盘时间 */
+    this.lastSavedAt = 0;
+    // 定时合并写盘；unref 掉，别拖住进程退出
+    this.flushTimer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
+    this.flushTimer.unref?.();
   }
 
   /** 记录一条账号级日志，同时写进全局日志 */
@@ -75,9 +112,188 @@ export class PushingRunner {
     this.seq += 1;
     run.logs.push({ seq: this.seq, time: Date.now(), level, text });
     if (run.logs.length > LOG_KEEP) run.logs.splice(0, run.logs.length - LOG_KEEP);
+    this.dirty = true;
     this.log(level === "error" ? "ERROR" : "INFO", "pushing", `[${run.name}] ${text}`, {
       tokenId: run.tokenId,
     });
+  }
+
+  /** 只保留能重新连上游戏所需的字段，别把头像 / BIN 这类大字段落盘 */
+  #persistableToken(token) {
+    if (!token) return null;
+    return {
+      id: token.id,
+      name: token.name,
+      token: token.token,
+      roleToken: token.roleToken,
+      wsUrl: token.wsUrl,
+      ws_url: token.ws_url,
+      roleId: token.roleId,
+      serverId: token.serverId,
+      sessId: token.sessId,
+      connId: token.connId,
+      isRestore: token.isRestore,
+    };
+  }
+
+  /** 序列化单个运行态（去掉 client / 定时器 / 停止标记这些进程内对象） */
+  #serializeRun(run) {
+    return {
+      tokenId: run.tokenId,
+      name: run.name,
+      status: run.status,
+      level: run.level,
+      bossName: run.bossName,
+      battles: run.battles,
+      wins: run.wins,
+      losses: run.losses,
+      retries: run.retries,
+      consecutiveErrors: run.consecutiveErrors,
+      startedAt: run.startedAt,
+      stoppedAt: run.stoppedAt,
+      lastError: run.lastError,
+      battleTime: run.battleTime,
+      battleStartedAt: run.battleStartedAt,
+      options: run.options,
+      rawToken: this.#persistableToken(run.rawToken),
+      logs: run.logs.slice(-PERSIST_LOG_KEEP),
+    };
+  }
+
+  /**
+   * 立即把状态写盘（原子替换，权限 0600）。
+   * 没有变更时直接跳过；进程退出前可强制调用 flushNow()。
+   * @param {boolean} [force] 忽略 dirty 标记强制写一次
+   * @returns {boolean} 是否真的写了文件
+   */
+  flush(force = false) {
+    if (!force && !this.dirty) return false;
+    this.dirty = false;
+    try {
+      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+      const payload = {
+        version: STATE_VERSION,
+        updatedAt: Date.now(),
+        seq: this.seq,
+        runs: [...this.runs.values()].map((run) => this.#serializeRun(run)),
+      };
+      const tmp = `${this.stateFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      fs.renameSync(tmp, this.stateFile);
+      this.lastSavedAt = Date.now();
+      return true;
+    } catch (error) {
+      // 写盘失败不能影响推关本身，下个周期再试
+      this.dirty = true;
+      this.log("WARN", "pushing", `保存推关状态失败：${sanitizeError(error)}`);
+      return false;
+    }
+  }
+
+  /** 进程退出前调用：把内存里的状态强刷一次 */
+  flushNow() {
+    return this.flush(true);
+  }
+
+  /**
+   * 启动时恢复上次的推关状态。
+   * running / connecting 的账号续推，其余只还原状态供界面查看。
+   * @returns {Promise<{restored: number, total: number, stale: boolean}>} 续推数量、总记录数、状态是否已陈旧
+   */
+  async restore() {
+    let payload;
+    try {
+      payload = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
+    } catch {
+      return { restored: 0, total: 0, stale: false };
+    }
+    const items = Array.isArray(payload?.runs) ? payload.runs : [];
+    if (!items.length) return { restored: 0, total: 0, stale: false };
+
+    const stale = Date.now() - Number(payload.updatedAt || 0) > RESUME_MAX_AGE_MS;
+    let maxSeq = Number(payload.seq) || 0;
+    let restored = 0;
+
+    for (const item of items) {
+      if (!item?.tokenId) continue;
+      const logs = Array.isArray(item.logs) ? item.logs : [];
+      for (const entry of logs) {
+        if (Number(entry?.seq) > maxSeq) maxSeq = Number(entry.seq);
+      }
+      const run = {
+        tokenId: item.tokenId,
+        name: item.name || item.tokenId,
+        status: item.status || "stopped",
+        level: Number(item.level) || 0,
+        bossName: item.bossName || "",
+        battles: Number(item.battles) || 0,
+        wins: Number(item.wins) || 0,
+        losses: Number(item.losses) || 0,
+        retries: Number(item.retries) || 0,
+        consecutiveErrors: Number(item.consecutiveErrors) || 0,
+        startedAt: Number(item.startedAt) || Date.now(),
+        stoppedAt: Number(item.stoppedAt) || null,
+        lastError: item.lastError || "",
+        battleTime: Number(item.battleTime) || 0,
+        battleStartedAt: Number(item.battleStartedAt) || 0,
+        options: { ...DEFAULT_OPTIONS, ...(item.options || {}) },
+        stopFlag: false,
+        logs,
+        client: null,
+        rawToken: item.rawToken || null,
+        heartbeatTimer: null,
+      };
+      this.runs.set(run.tokenId, run);
+
+      const wasActive = run.status === "running" || run.status === "connecting";
+      if (!wasActive) continue;
+
+      if (stale) {
+        run.status = "stopped";
+        run.stoppedAt = run.stoppedAt || Date.now();
+        this.#appendLog(
+          run,
+          "上次推关状态已超过 12 小时，未自动续推（如需继续请手动开始）",
+          "warning",
+        );
+        continue;
+      }
+
+      // 正在战斗中的那场没法恢复结果，按「重新开始一场」处理
+      run.battleStartedAt = 0;
+      run.status = "connecting";
+      this.#appendLog(
+        run,
+        `后端重启，自动恢复推关（上次停在第 ${run.level || "?"} 关）`,
+        "warning",
+      );
+
+      const token = run.rawToken || (await this.#findToken(run.tokenId));
+      if (!token) {
+        run.status = "paused";
+        run.stoppedAt = Date.now();
+        run.lastError = "token 已不存在，无法恢复";
+        this.#appendLog(run, "没有可用的 token，无法恢复推关", "error");
+        continue;
+      }
+      run.rawToken = token;
+      restored += 1;
+      this.#runLoop(run, token).catch((error) => {
+        run.status = "error";
+        run.stoppedAt = run.stoppedAt || Date.now();
+        run.lastError = sanitizeError(error);
+      });
+    }
+
+    this.seq = maxSeq;
+    this.flush(true);
+    if (restored) {
+      this.log("INFO", "pushing", `已恢复 ${restored} 个账号的后台推关`);
+    }
+    return { restored, total: items.length, stale };
   }
 
   /**

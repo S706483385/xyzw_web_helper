@@ -91,7 +91,9 @@ export class PayloadBattleClient {
       { bfId: this.bfInfo.bfId },
       10000,
     );
-    this._log(`payload_enterbf 成功：${JSON.stringify(enterRes ?? {}).slice(0, 200)}`);
+    this._log(
+      `payload_enterbf 成功：${JSON.stringify(enterRes ?? {}).slice(0, 200)}`,
+    );
 
     // 业务心跳
     this.pingTimer = setInterval(() => {
@@ -112,7 +114,9 @@ export class PayloadBattleClient {
   /** 实时命令透传，自动带 bfId；action 不含前缀时自动补 payload_（方法名小写化） */
   sendAction(action, params = {}) {
     if (!this.client || this.closed) return;
-    const cmd = action.startsWith("payload_") ? action : `payload_${action.toLowerCase()}`;
+    const cmd = action.startsWith("payload_")
+      ? action
+      : `payload_${action.toLowerCase()}`;
     try {
       this.client.send(cmd, { bfId: this.bfInfo.bfId, ...params });
     } catch (e) {
@@ -125,7 +129,9 @@ export class PayloadBattleClient {
    */
   async requestAction(action, params = {}, timeoutMs = 10000) {
     if (!this.client || this.closed) throw new Error("战场服连接已关闭");
-    const cmd = action.startsWith("payload_") ? action : `payload_${action.toLowerCase()}`;
+    const cmd = action.startsWith("payload_")
+      ? action
+      : `payload_${action.toLowerCase()}`;
     return await this.client.sendWithPromise(
       cmd,
       { bfId: this.bfInfo.bfId, ...params },
@@ -135,12 +141,17 @@ export class PayloadBattleClient {
 
   /** 发起单挑开战 */
   async startBattle(targetId) {
-    return await this.requestAction("payload_startbattle", { targetId: Number(targetId) });
+    return await this.requestAction("payload_startbattle", {
+      targetId: Number(targetId),
+    });
   }
 
   /** 行军移动 / 护送运粮车 */
   async startMarch(path, carId = 0) {
-    return await this.requestAction("payload_startmarch", { carId: Number(carId), path });
+    return await this.requestAction("payload_startmarch", {
+      carId: Number(carId),
+      path,
+    });
   }
 
   /** 取消行军 */
@@ -169,7 +180,9 @@ export class PayloadBattleClient {
 
   /** 获取队伍详情 */
   async getTeamInfo(roleId) {
-    return await this.requestAction("payload_getteaminfo", { roleId: Number(roleId) });
+    return await this.requestAction("payload_getteaminfo", {
+      roleId: Number(roleId),
+    });
   }
 
   close() {

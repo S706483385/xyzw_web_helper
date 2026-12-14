@@ -1,0 +1,135 @@
+{
+  "$comment": "内置增强脚本清单。加新脚本：把 .js 丢进本目录，然后在 scripts 数组里加一项（或运行 npm run sync:enhancements 自动补齐）。category 决定雪花面板里的分组，同名字归为一组；留空归入「其他」。id 一旦上线不要改，改了会丢用户已保存的开关状态。",
+  "version": 4,
+  "categories": [
+    "盐场",
+    "日常与挑战",
+    "十殿",
+    "消耗活动",
+    "蟠桃园",
+    "战斗模拟",
+    "界面与工具"
+  ],
+  "scripts": [
+    {
+      "id": "xyzw-salt-lineup",
+      "file": "盐场阵容显示.js",
+      "category": "盐场",
+      "name": "盐场阵容 · 自动布阵",
+      "description": "进入俱乐部盐场（军团战）时，按内置方案自动配置出战阵容。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-salt-zoom",
+      "file": "盐场缩放.js",
+      "category": "盐场",
+      "name": "盐场缩放",
+      "description": "盐场画面缩放辅助，放大查看战场并一键恢复默认比例。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-daily-lineup-plus",
+      "file": "日常阵容增强.js",
+      "category": "日常与挑战",
+      "name": "日常阵容增强 · 自动换阵",
+      "description": "日常关卡按玩法（格挡/点爆、毒爆、各国阵容等）自动切换推荐阵容。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-star-challenge",
+      "file": "一键星级挑战.js",
+      "category": "日常与挑战",
+      "name": "一键星级挑战",
+      "description": "星级挑战一键自动挑战、连续推进。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-ten-hall-buy",
+      "file": "十殿抢购符咒.js",
+      "category": "十殿",
+      "name": "十殿抢购符咒",
+      "description": "十殿阎罗按优先级与数量自动抢购符咒，库存不足自动刷新库存后重试。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-consume-scroll",
+      "file": "消耗活动和残卷.js",
+      "category": "消耗活动",
+      "name": "消耗活动 · 残卷赠送",
+      "description": "自动执行残卷赠送、招募（单抽/十连）、宝箱开启等消耗类活动。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-peach-garden",
+      "file": "蟠桃园自动布阵上船.js",
+      "category": "蟠桃园",
+      "name": "蟠桃园自动布阵上船",
+      "description": "蟠桃园自动完成布阵并自动上船。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-peach-garden-offboard",
+      "file": "蟠桃园自动布阵下船.js",
+      "category": "蟠桃园",
+      "name": "蟠桃园自动布阵下船",
+      "description": "蟠桃园下船任务自动化：布阵、进场、行军、拾取道具、攻击、换车，阵亡后等复活继续。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-peach-garden-action",
+      "file": "蟠桃园自动布阵行动.js",
+      "category": "蟠桃园",
+      "name": "蟠桃园自动布阵行动",
+      "description": "蟠桃园战场自动行动：自动上车、布阵、进场、攻击、拾取道具、护车，复活后自动布阵进场。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-peach-garden-action-v2",
+      "file": "蟠桃园自动布阵行动V2.js",
+      "category": "蟠桃园",
+      "name": "蟠桃园自动布阵行动 V2",
+      "description": "行动脚本增强版：位置优先级出手、换船判断、终点前自动下船、多屏悬浮面板优化。与上一版二选一。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-peach-revive-timer",
+      "file": "蟠桃园复活倒计时.js",
+      "category": "蟠桃园",
+      "name": "蟠桃园复活倒计时",
+      "description": "显示蟠桃园全体复活倒计时，方便卡点进场。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-dungeon-sim",
+      "file": "副本模拟.js",
+      "category": "战斗模拟",
+      "name": "副本模拟",
+      "description": "副本 / 关卡战斗模拟，提前验证阵容与站位。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-battle-sim",
+      "file": "对战模拟.js",
+      "category": "战斗模拟",
+      "name": "对战模拟",
+      "description": "主线推关、俱乐部 Boss 等战斗模拟与候选阵容测试，可抓取实时战斗数据回放。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-block-login-popup",
+      "file": "屏蔽登录弹窗.js",
+      "category": "界面与工具",
+      "name": "屏蔽登录弹窗",
+      "description": "自动拦截并关闭登录后的促销 / 活动弹窗。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-quench-cost",
+      "file": "淬炼花费显示.js",
+      "category": "界面与工具",
+      "name": "淬炼花费显示",
+      "description": "在装备淬炼界面显示每次淬炼的消耗明细。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-repeat-click",
+      "file": "长按右键连点器.js",
+      "category": "界面与工具",
+      "name": "长按 / 右键连点器",
+      "description": "触屏长按或鼠标右键触发连续点击（真实触摸通道）。开关后需重新进入游戏生效。"
+    },
+    {
+      "id": "xyzw-salt-dig",
+      "file": "周六刨地.js",
+      "category": "盐场",
+      "name": "周六刨地 · 盐场自动刨地",
+      "description": "周六 19:55 提前进场布阵，20:00 自动开刨，21:00 结束；包含进场、布阵、邀请、行军、攻击、加速等自动流程。开关后需重新进入游戏生效。",
+      "defaultEnabled": false
+    }
+  ]
+}

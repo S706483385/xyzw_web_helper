@@ -1,0 +1,1154 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>上号器</title>
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,maximum-scale=1,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#0b1220" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="上号器" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="icon" href="./assets/favicon.ico" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <!-- px → lx 转换需要 lz4，沿用游戏包里的同一份实现 -->
+    <script src="./assets/lz4.js?v=20260810140000"></script>
+    <script src="./assets/packet-codec.js"></script>
+    <script src="./assets/lx-cipher.js"></script>
+    <style>
+      * {
+        box-sizing: border-box;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: radial-gradient(120% 80% at 50% 0%, #1b2a4a 0%, #0b1220 60%, #070d17 100%);
+        color: #e6edf7;
+        min-height: 100dvh;
+        padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        max-width: 560px;
+        margin: 0 auto;
+        padding: 18px 16px 28px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 6px 0 18px;
+      }
+      .logo {
+        width: 40px;
+        height: 40px;
+        border-radius: 11px;
+        overflow: hidden;
+        flex-shrink: 0;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+      }
+      .logo img {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      h1 {
+        font-size: 19px;
+        margin: 0;
+        font-weight: 600;
+        letter-spacing: 0.5px;
+      }
+      .sub {
+        font-size: 12px;
+        color: #8b9bb4;
+        margin-top: 3px;
+      }
+      .card {
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.035));
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 16px;
+        padding: 14px;
+        backdrop-filter: blur(8px);
+      }
+      .current {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+      .current .label {
+        font-size: 11px;
+        color: #8b9bb4;
+        letter-spacing: 0.6px;
+      }
+      .current .value {
+        font-size: 15px;
+        font-weight: 600;
+        margin-top: 3px;
+        word-break: break-all;
+      }
+      .current .value.empty {
+        color: #64748b;
+        font-weight: 400;
+      }
+      .btn-primary {
+        width: 100%;
+        border: none;
+        border-radius: 12px;
+        padding: 15px;
+        font-size: 16px;
+        font-weight: 600;
+        font-family: inherit;
+        color: #fff;
+        background: linear-gradient(135deg, #2f7cf6, #1d5ed8);
+        box-shadow: 0 8px 22px rgba(47, 124, 246, 0.32);
+        cursor: pointer;
+        transition: transform 0.12s ease, opacity 0.2s ease;
+      }
+      .btn-primary:active {
+        transform: scale(0.985);
+      }
+      .btn-primary:disabled {
+        opacity: 0.45;
+        box-shadow: none;
+      }
+      .section-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin: 22px 2px 10px;
+        font-size: 13px;
+        color: #9fb0c8;
+        letter-spacing: 0.5px;
+      }
+      .section-title .count {
+        font-size: 12px;
+        color: #64748b;
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .item {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 13px 14px;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.045);
+        border: 1px solid rgba(255, 255, 255, 0.075);
+        transition: border-color 0.2s ease, background 0.2s ease;
+      }
+      .item.active {
+        border-color: rgba(47, 124, 246, 0.65);
+        background: rgba(47, 124, 246, 0.12);
+      }
+      .avatar {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 13px;
+        font-weight: 600;
+        color: #cfe0ff;
+        background: rgba(47, 124, 246, 0.16);
+        border: 1px solid rgba(47, 124, 246, 0.25);
+      }
+      .meta {
+        flex: 1;
+        min-width: 0;
+      }
+      .name {
+        font-size: 14.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .info {
+        font-size: 11.5px;
+        color: #7d8da6;
+        margin-top: 4px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .badge {
+        padding: 1px 6px;
+        border-radius: 5px;
+        font-size: 10.5px;
+        line-height: 1.6;
+        background: rgba(148, 163, 184, 0.16);
+        color: #a9b8cd;
+      }
+      .badge.on {
+        background: rgba(47, 124, 246, 0.22);
+        color: #9cc4ff;
+      }
+      .badge.warn {
+        background: rgba(234, 179, 8, 0.18);
+        color: #e7c76b;
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .icon-btn {
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.05);
+        color: #b9c7db;
+        border-radius: 9px;
+        padding: 8px 10px;
+        font-size: 12.5px;
+        font-family: inherit;
+        cursor: pointer;
+        min-width: 44px;
+      }
+      .icon-btn:active {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .icon-btn.enter {
+        color: #cfe4ff;
+        border-color: rgba(47, 124, 246, 0.5);
+        background: rgba(47, 124, 246, 0.16);
+      }
+      .icon-btn.danger {
+        color: #f0a9a9;
+        border-color: rgba(239, 68, 68, 0.35);
+        background: rgba(239, 68, 68, 0.1);
+      }
+      .empty {
+        text-align: center;
+        padding: 34px 10px;
+        color: #64748b;
+        font-size: 13.5px;
+        line-height: 2;
+      }
+      .footer {
+        margin-top: 18px;
+        display: flex;
+        gap: 10px;
+      }
+      .btn-ghost {
+        flex: 1;
+        padding: 13px;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.05);
+        color: #cfdcee;
+        font-size: 14.5px;
+        font-family: inherit;
+        cursor: pointer;
+      }
+      .btn-ghost:active {
+        background: rgba(255, 255, 255, 0.11);
+      }
+      .hint {
+        margin-top: 14px;
+        font-size: 11.5px;
+        color: #6b7b93;
+        line-height: 1.9;
+      }
+      kbd {
+        background: rgba(255, 255, 255, 0.09);
+        border-radius: 4px;
+        padding: 1px 5px;
+        font-size: 11px;
+        font-family: inherit;
+      }
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: calc(28px + env(safe-area-inset-bottom));
+        transform: translate(-50%, 14px);
+        background: rgba(17, 26, 42, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #e8eef8;
+        font-size: 13px;
+        padding: 10px 16px;
+        border-radius: 10px;
+        opacity: 0;
+        pointer-events: none;
+        transition: all 0.22s ease;
+        max-width: 82vw;
+        text-align: center;
+        z-index: 99;
+      }
+      #toast.show {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+      #toast.err {
+        border-color: rgba(239, 68, 68, 0.5);
+        color: #ffd4d4;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <div class="logo"><img src="./icons/icon-192.png" alt="" /></div>
+        <div>
+          <h1>上号器</h1>
+          <div class="sub">选择 BIN 文件进入游戏</div>
+        </div>
+      </header>
+
+      <div class="card">
+        <div class="current">
+          <div style="flex: 1; min-width: 0">
+            <div class="label">当前账号</div>
+            <div class="value empty" id="currentName">未选择</div>
+          </div>
+        </div>
+        <button class="btn-primary" id="btnEnter" disabled>进入游戏</button>
+      </div>
+
+      <div class="section-title">
+        <span>本地账号</span>
+        <span class="count" id="listCount"></span>
+      </div>
+      <div class="list" id="list"></div>
+
+      <div class="footer">
+        <button class="btn-ghost" id="btnImport">导入 BIN</button>
+        <button class="btn-ghost" id="btnMultiRole">BIN 多角色</button>
+      </div>
+
+      <div class="hint" id="hint">
+        账号保存在本机浏览器里，不进云端。安卓可用浏览器菜单「添加到主屏幕」变成独立图标，
+        之后直接点图标打开本页。
+      </div>
+
+      <input type="file" id="fileInput" accept="*/*" multiple class="hidden" />
+      <input type="file" id="fileInputMulti" accept="*/*" class="hidden" />
+    </div>
+
+    <div id="toast"></div>
+
+    <script>
+      (function () {
+        "use strict";
+
+        var DB_NAME = "xyzw";
+        var DB_VERSION = 1;
+        var STORE = "tokens";
+        var LS_LIST = "bin_file_list";
+        var LS_CURRENT = "current_bin_id";
+
+        var state = { accounts: [], currentId: "", busy: false };
+
+        var $ = function (id) {
+          return document.getElementById(id);
+        };
+
+        // ---------- 提示 ----------
+        var toastTimer = 0;
+        function toast(msg, isErr) {
+          var el = $("toast");
+          el.textContent = msg;
+          el.className = "show" + (isErr ? " err" : "");
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(function () {
+            el.className = isErr ? "err" : "";
+          }, 2400);
+        }
+
+        // ---------- IndexedDB（与桌面上号器共用 xyzw/tokens） ----------
+        function openDb() {
+          return new Promise(function (resolve, reject) {
+            var req = indexedDB.open(DB_NAME, DB_VERSION);
+            req.onupgradeneeded = function () {
+              var db = req.result;
+              if (!db.objectStoreNames.contains(STORE)) {
+                var store = db.createObjectStore(STORE, { keyPath: "id" });
+                store.createIndex("by-created", "createdAt");
+              }
+            };
+            req.onsuccess = function () {
+              resolve(req.result);
+            };
+            req.onerror = function () {
+              reject(req.error || new Error("IndexedDB 打开失败"));
+            };
+          });
+        }
+
+        function tx(db, mode) {
+          return db.transaction(STORE, mode).objectStore(STORE);
+        }
+
+        function dbGetAll() {
+          return openDb().then(function (db) {
+            return new Promise(function (resolve, reject) {
+              var req = tx(db, "readonly").getAll();
+              req.onsuccess = function () {
+                resolve(req.result || []);
+              };
+              req.onerror = function () {
+                reject(req.error);
+              };
+            }).then(
+              function (rows) {
+                db.close();
+                return rows;
+              },
+              function (err) {
+                db.close();
+                throw err;
+              },
+            );
+          });
+        }
+
+        function dbGet(id) {
+          return openDb().then(function (db) {
+            return new Promise(function (resolve, reject) {
+              var req = tx(db, "readonly").get(id);
+              req.onsuccess = function () {
+                resolve(req.result || null);
+              };
+              req.onerror = function () {
+                reject(req.error);
+              };
+            }).then(
+              function (row) {
+                db.close();
+                return row;
+              },
+              function (err) {
+                db.close();
+                throw err;
+              },
+            );
+          });
+        }
+
+        function dbPut(record) {
+          return openDb().then(function (db) {
+            return new Promise(function (resolve, reject) {
+              var req = tx(db, "readwrite").put(record);
+              req.onsuccess = function () {
+                resolve(true);
+              };
+              req.onerror = function () {
+                reject(req.error);
+              };
+            }).then(
+              function (ok) {
+                db.close();
+                return ok;
+              },
+              function (err) {
+                db.close();
+                throw err;
+              },
+            );
+          });
+        }
+
+        function dbDelete(id) {
+          return openDb().then(function (db) {
+            return new Promise(function (resolve, reject) {
+              var req = tx(db, "readwrite").delete(id);
+              req.onsuccess = function () {
+                resolve(true);
+              };
+              req.onerror = function () {
+                reject(req.error);
+              };
+            }).then(
+              function (ok) {
+                db.close();
+                return ok;
+              },
+              function (err) {
+                db.close();
+                throw err;
+              },
+            );
+          });
+        }
+
+        // ---------- localStorage 元数据（游戏与雪花上号器读这两处） ----------
+        function readBinList() {
+          try {
+            var list = JSON.parse(localStorage.getItem(LS_LIST) || "[]");
+            return Array.isArray(list) ? list : [];
+          } catch (e) {
+            return [];
+          }
+        }
+
+        function writeBinList(list) {
+          localStorage.setItem(LS_LIST, JSON.stringify(list));
+        }
+
+        function upsertBinListEntry(id, name, byteLength) {
+          var list = readBinList();
+          var hit = null;
+          for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].id === id) {
+              hit = list[i];
+              break;
+            }
+          }
+          if (hit) {
+            hit.name = name;
+            hit.byteLength = byteLength;
+            hit.size = formatSize(byteLength);
+          } else {
+            list.push({
+              id: id,
+              name: name,
+              byteLength: byteLength,
+              size: formatSize(byteLength),
+              order: list.length,
+            });
+          }
+          writeBinList(list);
+        }
+
+        // ---------- px → lx 转换（与 Dashboard.convertBinToLx 一致） ----------
+        function extractKey(bytes) {
+          return (
+            (((bytes[2] >> 6) & 1) << 7) |
+            (((bytes[2] >> 4) & 1) << 6) |
+            (((bytes[2] >> 2) & 1) << 5) |
+            ((bytes[2] & 1) << 4) |
+            (((bytes[3] >> 6) & 1) << 3) |
+            (((bytes[3] >> 4) & 1) << 2) |
+            (((bytes[3] >> 2) & 1) << 1) |
+            (bytes[3] & 1)
+          );
+        }
+
+        function encodeKey(bytes, r) {
+          bytes[2] =
+            (bytes[2] & 0b10101010) |
+            (((r >> 7) & 1) << 6) |
+            (((r >> 6) & 1) << 4) |
+            (((r >> 5) & 1) << 2) |
+            ((r >> 4) & 1);
+          bytes[3] =
+            (bytes[3] & 0b10101010) |
+            (((r >> 3) & 1) << 6) |
+            (((r >> 2) & 1) << 4) |
+            (((r >> 1) & 1) << 2) |
+            (r & 1);
+        }
+
+        function xDecrypt(buf) {
+          var input = new Uint8Array(buf);
+          var key = extractKey(input);
+          var out = new Uint8Array(input);
+          for (var i = out.length; --i >= 4; ) out[i] ^= key;
+          return out.subarray(4);
+        }
+
+        function lxEncrypt(plain) {
+          var lz4 = window.lz4js;
+          if (!lz4 || typeof lz4.compress !== "function") {
+            throw new Error("lz4 未加载，无法把 px 格式转成 lx");
+          }
+          var compressed = lz4.compress(plain);
+          var out = new Uint8Array(
+            compressed instanceof Uint8Array ? compressed : new Uint8Array(compressed),
+          );
+          var r = 2 + ~~(Math.random() * 248);
+          for (var n = Math.min(out.length, 100); --n >= 0; ) out[n] ^= r;
+          out[0] = 0x70; // p
+          out[1] = 0x6c; // l
+          encodeKey(out, r);
+          return out;
+        }
+
+        // 返回 { bytes, format }
+        function convertToLx(buf) {
+          var e = new Uint8Array(buf);
+          if (e.length > 4 && e[0] === 0x70 && e[1] === 0x6c) return { bytes: e, format: "lx" };
+          if (e.length > 4 && e[0] === 0x70 && e[1] === 0x78) {
+            return { bytes: lxEncrypt(xDecrypt(e)), format: "px→lx" };
+          }
+          return { bytes: e, format: "原始" };
+        }
+
+        function bytesToHex(bytes) {
+          var out = "";
+          for (var i = 0; i < bytes.length; i += 1) {
+            out += bytes[i].toString(16).padStart(2, "0");
+          }
+          return out;
+        }
+
+        function formatSize(bytes) {
+          if (bytes < 1024) return bytes + " B";
+          if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+          return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+        }
+
+        function formatTime(ts) {
+          if (!ts) return "";
+          var d = new Date(ts);
+          var pad = function (n) {
+            return String(n).padStart(2, "0");
+          };
+          return (
+            d.getFullYear() +
+            "-" +
+            pad(d.getMonth() + 1) +
+            "-" +
+            pad(d.getDate()) +
+            " " +
+            pad(d.getHours()) +
+            ":" +
+            pad(d.getMinutes())
+          );
+        }
+
+        // 账号 id：文件内容哈希（同文件重复导入 = 覆盖，不会堆重复项）
+        function hashId(bytes) {
+          var subtle = window.crypto && window.crypto.subtle;
+          if (!subtle) return Promise.resolve("bin-" + Date.now().toString(36));
+          var digest = subtle.digest
+            ? subtle.digest("SHA-256", bytes)
+            : null;
+          if (!digest) return Promise.resolve("bin-" + Date.now().toString(36));
+          return digest
+            .then(function (buf) {
+              var view = new Uint8Array(buf);
+              var hex = "";
+              for (var i = 0; i < 8; i += 1) hex += view[i].toString(16).padStart(2, "0");
+              return "bin-" + hex;
+            })
+            .catch(function () {
+              return "bin-" + Date.now().toString(36);
+            });
+        }
+
+        // ---------- 渲染 ----------
+        function render() {
+          var listEl = $("list");
+          $("listCount").textContent = state.accounts.length
+            ? state.accounts.length + " 个"
+            : "";
+          listEl.innerHTML = "";
+
+          if (!state.accounts.length) {
+            listEl.innerHTML =
+              '<div class="empty">还没有账号<br /><span style="font-size:12px;color:#55647a">点下面「导入 BIN 文件」，选中手机里的 .bin 文件</span></div>';
+          }
+
+          state.accounts.forEach(function (item, index) {
+            var active = item.id === state.currentId;
+            var row = document.createElement("div");
+            row.className = "item" + (active ? " active" : "");
+
+            var initial = (item.name || "?").trim().charAt(0) || "?";
+            row.innerHTML =
+              '<div class="avatar">' +
+              escapeHtml(initial.toUpperCase()) +
+              "</div>" +
+              '<div class="meta">' +
+              '<div class="name">' +
+              escapeHtml(item.name) +
+              "</div>" +
+              '<div class="info">' +
+              '<span class="badge">' +
+              escapeHtml(item.size || "") +
+              "</span>" +
+              (item.format ? '<span class="badge">' + escapeHtml(item.format) + "</span>" : "") +
+              (active ? '<span class="badge on">当前</span>' : "") +
+              '<span>' +
+              escapeHtml(formatTime(item.updatedAt)) +
+              "</span>" +
+              "</div>" +
+              "</div>" +
+              '<div class="actions">' +
+              '<button class="icon-btn enter" data-act="enter">进入</button>' +
+              '<button class="icon-btn" data-act="rename">改名</button>' +
+              '<button class="icon-btn danger" data-act="del">删</button>' +
+              "</div>";
+
+            row.setAttribute("data-id", item.id);
+            row.addEventListener("click", function (e) {
+              var act = e.target && e.target.getAttribute && e.target.getAttribute("data-act");
+              if (act === "enter") {
+                e.stopPropagation();
+                enterGame(item.id);
+              } else if (act === "rename") {
+                e.stopPropagation();
+                renameAccount(item.id);
+              } else if (act === "del") {
+                e.stopPropagation();
+                removeAccount(item.id, item.name);
+              } else {
+                // 点整行 = 选中（不直接进游戏，避免误触）
+                selectAccount(item.id);
+              }
+            });
+            listEl.appendChild(row);
+          });
+
+          var current = state.accounts.filter(function (a) {
+            return a.id === state.currentId;
+          })[0];
+          var curEl = $("currentName");
+          if (current) {
+            curEl.textContent = current.name;
+            curEl.className = "value";
+          } else {
+            curEl.textContent = "未选择";
+            curEl.className = "value empty";
+          }
+          $("btnEnter").disabled = !current || state.busy;
+        }
+
+        function escapeHtml(str) {
+          return String(str == null ? "" : str)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+        }
+
+        // ---------- 数据加载 ----------
+        function refresh() {
+          return dbGetAll()
+            .then(function (rows) {
+              var binNames = {};
+              readBinList().forEach(function (entry) {
+                if (entry && entry.id) binNames[entry.id] = entry;
+              });
+
+              state.accounts = rows
+                .filter(function (row) {
+                  return row && row.id && row.data && row.data.byteLength > 4;
+                })
+                .map(function (row) {
+                  var meta = row.metadata || {};
+                  var fromList = binNames[row.id] || {};
+                  var bytes = row.data.byteLength;
+                  return {
+                    id: String(row.id),
+                    name: meta.name || fromList.name || String(row.id),
+                    size: formatSize(bytes),
+                    byteLength: bytes,
+                    format: meta.format || "",
+                    updatedAt: row.updatedAt ? new Date(row.updatedAt).getTime() : 0,
+                  };
+                })
+                .sort(function (a, b) {
+                  return b.updatedAt - a.updatedAt;
+                });
+
+              state.currentId = localStorage.getItem(LS_CURRENT) || "";
+              if (state.currentId && !state.accounts.some(function (a) { return a.id === state.currentId; })) {
+                state.currentId = "";
+              }
+              if (!state.currentId && state.accounts.length) {
+                state.currentId = state.accounts[0].id;
+                localStorage.setItem(LS_CURRENT, state.currentId);
+              }
+              render();
+            })
+            .catch(function (err) {
+              console.error(err);
+              toast("读取本地账号失败：" + (err && err.message ? err.message : err), true);
+            });
+        }
+
+        // ---------- 导入 ----------
+        function importFiles(fileList) {
+          var files = Array.prototype.slice.call(fileList || []).filter(function (f) {
+            return f && f.size > 4;
+          });
+          if (!files.length) {
+            toast("没有可用的文件", true);
+            return;
+          }
+          state.busy = true;
+          render();
+
+          var chain = Promise.resolve();
+          var okCount = 0;
+          var failNames = [];
+
+          files.forEach(function (file) {
+            chain = chain.then(function () {
+              return file
+                .arrayBuffer()
+                .then(function (buffer) {
+                  var bytes = new Uint8Array(buffer);
+                  var converted;
+                  try {
+                    converted = convertToLx(buffer);
+                  } catch (e) {
+                    throw new Error(file.name + "：" + e.message);
+                  }
+                  return hashId(bytes).then(function (id) {
+                    var name = file.name.replace(/\.(bin|dat|txt)$/i, "") || file.name;
+                    var now = new Date();
+                    return dbPut({
+                      id: id,
+                      data: buffer, // 存原始字节，与桌面上号器一致（读取时再转换）
+                      createdAt: now,
+                      updatedAt: now,
+                      metadata: { name: name, format: converted.format, source: "mobile-bin" },
+                    }).then(function () {
+                      upsertBinListEntry(id, name, buffer.byteLength);
+                      okCount += 1;
+                      if (!state.currentId) {
+                        state.currentId = id;
+                        localStorage.setItem(LS_CURRENT, id);
+                      }
+                    });
+                  });
+                })
+                .catch(function (err) {
+                  console.warn("[m] 导入失败:", file.name, err);
+                  failNames.push(file.name);
+                });
+            });
+          });
+
+          chain
+            .then(function () {
+              state.busy = false;
+              return refresh();
+            })
+            .then(function () {
+              if (okCount && !failNames.length) {
+                toast("已导入 " + okCount + " 个账号");
+              } else if (okCount) {
+                toast("成功 " + okCount + " 个，失败：" + failNames.join("、"), true);
+              } else {
+                toast("导入失败：" + failNames.join("、"), true);
+              }
+            })
+            .catch(function (err) {
+              state.busy = false;
+              render();
+              toast("导入异常：" + (err && err.message ? err.message : err), true);
+            });
+        }
+
+        // ---------- 选中 / 进入 ----------
+        function selectAccount(id) {
+          state.currentId = id;
+          localStorage.setItem(LS_CURRENT, id);
+          render();
+        }
+
+        function enterGame(id) {
+          if (state.busy) return;
+          state.busy = true;
+          render();
+          dbGet(id)
+            .then(function (row) {
+              if (!row || !row.data) throw new Error("账号数据已丢失，请重新导入");
+              var converted = convertToLx(row.data); // px → lx
+              var hex = bytesToHex(converted.bytes);
+              if (!hex) throw new Error("BIN 数据为空");
+              // 游戏启动时会同步读取这三处，必须在跳转前写完
+              localStorage.setItem("bin_data_" + id, hex);
+              localStorage.setItem(LS_CURRENT, id);
+              upsertBinListEntry(
+                id,
+                (row.metadata && row.metadata.name) || id,
+                row.data.byteLength,
+              );
+              state.busy = false;
+              // from=m 仅作来源标识；游戏页不再显示悬浮返回按钮，
+              // 返回上号器请用系统返回键（APK WebView 可回退）或浏览器后退。
+              location.href = "./index.html?from=m&bin_id=" + encodeURIComponent(id);
+            })
+            .catch(function (err) {
+              state.busy = false;
+              render();
+              toast(err && err.message ? err.message : String(err), true);
+            });
+        }
+
+        function renameAccount(id) {
+          var hit = state.accounts.filter(function (a) {
+            return a.id === id;
+          })[0];
+          if (!hit) return;
+          var next = window.prompt("账号备注名", hit.name);
+          if (next == null) return;
+          next = next.trim();
+          if (!next) return;
+          dbGet(id)
+            .then(function (row) {
+              if (!row) throw new Error("账号不存在");
+              var metadata = row.metadata || {};
+              metadata.name = next;
+              row.metadata = metadata;
+              row.updatedAt = new Date();
+              return dbPut(row);
+            })
+            .then(function () {
+              upsertBinListEntry(id, next, hit.byteLength);
+              return refresh();
+            })
+            .then(function () {
+              toast("已改名");
+            })
+            .catch(function (err) {
+              toast("改名失败：" + (err && err.message ? err.message : err), true);
+            });
+        }
+
+        function removeAccount(id, name) {
+          if (!window.confirm('确定删除账号「' + name + '」吗？\n只删本机数据，不影响游戏账号本身。')) {
+            return;
+          }
+          dbDelete(id)
+            .then(function () {
+              var list = readBinList().filter(function (entry) {
+                return entry && entry.id !== id;
+              });
+              writeBinList(list);
+              localStorage.removeItem("bin_data_" + id);
+              if (state.currentId === id) {
+                state.currentId = "";
+                localStorage.removeItem(LS_CURRENT);
+              }
+              return refresh();
+            })
+            .then(function () {
+              toast("已删除");
+            })
+            .catch(function (err) {
+              toast("删除失败：" + (err && err.message ? err.message : err), true);
+            });
+        }
+
+        // ---------- BIN 多角色（复用游戏内置 BON + lx 加解密） ----------
+        function toArrayBuffer(u8) {
+          return u8.slice().buffer;
+        }
+
+        function bonDecryptForParse(buf) {
+          var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+          if (u8.length > 4 && u8[0] === 0x70 && u8[1] === 0x6c) {
+            // "pl" = lx
+            if (window.XXL && typeof window.XXL.decryptLX === "function") {
+              return window.XXL.decryptLX(u8);
+            }
+            return u8;
+          }
+          if (u8.length > 4 && u8[0] === 0x70 && u8[1] === 0x78) {
+            // "px" = x
+            return xDecrypt(u8);
+          }
+          return u8;
+        }
+
+        function parseBinPayload(buf) {
+          var BON = window.BON;
+          if (!BON || typeof BON.decode !== "function") {
+            throw new Error("BON 编解码未加载");
+          }
+          var plain = bonDecryptForParse(buf);
+          var raw = BON.decode(plain);
+          if (raw && raw.body !== undefined && raw.body !== null) {
+            return BON.decode(raw.body);
+          }
+          return raw;
+        }
+
+        function buildRoleBin(payload, serverId) {
+          var BON = window.BON;
+          var lx = window.XXL;
+          if (!BON || typeof BON.encode !== "function") {
+            throw new Error("BON 编解码未加载");
+          }
+          if (!lx || typeof lx.encryptLX !== "function") {
+            throw new Error("lx 加解密未加载");
+          }
+          var merged = {};
+          for (var k in payload) {
+            if (Object.prototype.hasOwnProperty.call(payload, k)) {
+              merged[k] = payload[k];
+            }
+          }
+          merged.serverId = Number(serverId);
+          var enc = lx.encryptLX(BON.encode(merged));
+          return enc instanceof Uint8Array ? enc : new Uint8Array(enc);
+        }
+
+        function postBin(url, buf, seq) {
+          return new Promise(function (resolve, reject) {
+            var xhr = new XMLHttpRequest();
+            xhr.open("POST", url + "?_seq=" + seq, true);
+            xhr.responseType = "arraybuffer";
+            xhr.setRequestHeader("Content-Type", "application/octet-stream");
+            xhr.onload = function () {
+              if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response);
+              else reject(new Error("服务器返回 " + xhr.status));
+            };
+            xhr.onerror = function () {
+              reject(new Error("网络请求失败"));
+            };
+            xhr.send(buf);
+          });
+        }
+
+        function getServerList(buf) {
+          return postBin(
+            "https://xxz-xyzw.hortorgames.com/login/serverlist",
+            buf,
+            3,
+          ).then(function (res) {
+            var data = parseBinPayload(res);
+            return (data && data.roles) || {};
+          });
+        }
+
+        function importMultiRole(fileList) {
+          var files = Array.prototype.slice.call(fileList || []).filter(function (f) {
+            return f && f.size > 4;
+          });
+          if (!files.length) {
+            toast("没有可用的 BIN 文件", true);
+            return;
+          }
+          state.busy = true;
+          render();
+          var file = files[0];
+          file
+            .arrayBuffer()
+            .then(function (buffer) {
+              var payload = parseBinPayload(buffer);
+              return getServerList(buffer).then(function (roles) {
+                return { payload: payload, roles: roles };
+              });
+            })
+            .then(function (res) {
+              var roleArr = [];
+              var roles = res.roles || {};
+              if (Array.isArray(roles)) {
+                roleArr = roles.map(function (r) {
+                  return {
+                    serverId: r && r.serverId,
+                    name: (r && (r.name || r.roleName || r.nickName)) || "未命名角色",
+                    roleId: (r && r.roleId) || "",
+                  };
+                });
+              } else {
+                roleArr = Object.keys(roles).map(function (sid) {
+                  var r = roles[sid] || {};
+                  return {
+                    serverId: r.serverId !== undefined ? r.serverId : sid,
+                    name: r.name || r.roleName || r.nickName || "未命名角色",
+                    roleId: r.roleId || "",
+                  };
+                });
+              }
+              roleArr = roleArr.filter(function (r) {
+                return r.serverId !== undefined && r.serverId !== null && r.serverId !== "";
+              });
+              if (!roleArr.length) {
+                throw new Error("未解析到角色，请确认 BIN 文件是否正确");
+              }
+
+              var baseName = file.name.replace(/\.(bin|dat|txt)$/i, "") || file.name;
+              var chain = Promise.resolve();
+              var okCount = 0;
+              var failNames = [];
+              roleArr.forEach(function (role) {
+                chain = chain.then(function () {
+                  try {
+                    var roleBin = buildRoleBin(res.payload, role.serverId);
+                    var name = baseName + "-" + role.name;
+                    var bytes = roleBin.slice();
+                    return hashId(bytes).then(function (id) {
+                      var now = new Date();
+                      return dbPut({
+                        id: id,
+                        data: toArrayBuffer(roleBin),
+                        createdAt: now,
+                        updatedAt: now,
+                        metadata: { name: name, format: "lx", source: "mobile-multi-role" },
+                      }).then(function () {
+                        upsertBinListEntry(id, name, roleBin.length);
+                        okCount += 1;
+                        if (!state.currentId) {
+                          state.currentId = id;
+                          localStorage.setItem(LS_CURRENT, id);
+                        }
+                      });
+                    });
+                  } catch (e) {
+                    console.warn("[m] 多角色导入失败:", role.name, e);
+                    failNames.push(role.name);
+                    return Promise.resolve();
+                  }
+                });
+              });
+
+              return chain.then(function () {
+                state.busy = false;
+                return refresh().then(function () {
+                  if (okCount && !failNames.length) {
+                    toast("已导入 " + okCount + " 个角色");
+                  } else if (okCount) {
+                    toast("成功 " + okCount + " 个，失败：" + failNames.join("、"), true);
+                  } else {
+                    toast("导入失败：" + failNames.join("、"), true);
+                  }
+                });
+              });
+            })
+            .catch(function (err) {
+              state.busy = false;
+              render();
+              toast("多角色导入失败：" + (err && err.message ? err.message : err), true);
+            });
+        }
+
+        // ---------- 绑定 ----------
+        $("btnImport").addEventListener("click", function () {
+          $("fileInput").click();
+        });
+        $("fileInput").addEventListener("change", function (e) {
+          importFiles(e.target.files);
+          e.target.value = "";
+        });
+        $("btnMultiRole").addEventListener("click", function () {
+          $("fileInputMulti").click();
+        });
+        $("fileInputMulti").addEventListener("change", function (e) {
+          importMultiRole(e.target.files);
+          e.target.value = "";
+        });
+        $("btnEnter").addEventListener("click", function () {
+          if (state.currentId) enterGame(state.currentId);
+        });
+
+        refresh();
+      })();
+    </script>
+  </body>
+</html>

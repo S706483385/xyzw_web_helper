@@ -414,7 +414,13 @@ const getCurrentActivityWeek = computed(() => {
 });
 
 const isWeirdTowerActivityOpen = computed(() => {
-  return getCurrentActivityWeek.value === "黑市周";
+  if (getCurrentActivityWeek.value !== "黑市周") return false;
+  // 怪异塔比常规周期提前 30 分钟结束：黑市周的周五 11:30 关闭（其余活动仍按 12:00）
+  const now = new Date();
+  if (now.getDay() === 5) {
+    return now.getHours() * 60 + now.getMinutes() < 11 * 60 + 30;
+  }
+  return true;
 });
 
 // 方法
@@ -1337,6 +1343,10 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  /* 父级 card-content 是 align-items:center，行会被压缩成内容宽度，
+     space-between 失效（层数和「当前层数」挤在一起），这里撑满并留间距 */
+  flex: 1;
+  gap: 8px;
 
   .label {
     font-size: var(--font-size-sm);
@@ -1441,6 +1451,22 @@ onMounted(() => {
 
   .energy-display {
     align-self: center;
+  }
+}
+
+@media (max-width: 520px) {
+  .card-header {
+    margin-bottom: 10px;
+  }
+
+  .card-content {
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+
+  .energy-display {
+    align-self: stretch;
+    justify-content: center;
   }
 }
 </style>

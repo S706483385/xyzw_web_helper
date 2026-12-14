@@ -87,8 +87,10 @@ export function createTasksNightmareReward(deps) {
 
           // 1) 先读一次状态，拿到剩余次数与已 roll 记录
           let left = 0;
+          let roleInfo = null;
           try {
             const info = await send("nightmare_getroleinfo", {});
+            roleInfo = info;
             left = Number(info?.weekAward?.turntableLeftCnt ?? 0);
             const rolled = Object.keys(
               info?.weekAward?.turntableReward || {},
@@ -159,12 +161,45 @@ export function createTasksNightmareReward(deps) {
             }
           }
 
-          tokenStatus.value[tokenId] = rolls ? "completed" : "pending";
+          let bookClaimed = 0;
+
+          // 5) 功德簿进度奖励放最后：即便没有铃铛/次数也照样检查（每 10 分一档，最高 5 档）
+          try {
+            const nm = roleInfo?.nightMareData || {};
+            let score = Number(nm.bookScore) || 0;
+            let confId = Number(nm.bookRewardConfId) || 0;
+            const target = Math.min(5, Math.floor(score / 10));
+            if (target <= confId) {
+              log(`功德簿：${score} 分，已领到第 ${confId} 档`);
+            } else {
+              for (let i = 0; i < 5 && confId < target; i++) {
+                if (shouldStop.value) break;
+                const res = await send("nightmare_claimbook", {});
+                log(
+                  `功德簿第 ${confId + 1} 档：${formatRewardNames(res?.reward)}`,
+                  "success",
+                );
+                bookClaimed += 1;
+                confId = Number(res?.nightMare?.bookRewardConfId ?? confId + 1);
+                score = Number(res?.nightMare?.bookScore ?? score);
+                await sleep(600);
+              }
+            }
+          } catch (error) {
+            log(`功德簿领取跳过：${shortError(error)}`);
+          }
+
+          tokenStatus.value[tokenId] =
+            rolls || bookClaimed ? "completed" : "pending";
+          const doneParts = [];
+          if (rolls) doneParts.push(`roll ${rolls} 次`);
+          if (extraTurns) doneParts.push(`领额外次数 ${extraTurns} 次`);
+          if (bookClaimed) doneParts.push(`功德簿 ${bookClaimed} 档`);
           log(
-            rolls
-              ? `完成：roll ${rolls} 次，领额外次数 ${extraTurns} 次`
-              : "没有可执行的 roll（铃铛未领取或已用完）",
-            rolls ? "success" : "warning",
+            doneParts.length
+              ? `完成：${doneParts.join("，")}`
+              : "没有可执行的 roll（铃铛未领取或已用完），功德簿也无可领档位",
+            doneParts.length ? "success" : "warning",
           );
         });
       } catch (error) {

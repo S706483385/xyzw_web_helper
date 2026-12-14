@@ -1,0 +1,108 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+
+    <title>风暴</title>
+
+    <meta
+      name="viewport"
+      content="width=device-width,user-scalable=no,initial-scale=1,minimum-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="renderer" content="webkit" />
+    <meta name="force-rendering" content="webkit" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+    <meta name="msapplication-tap-highlight" content="no" />
+    <meta name="full-screen" content="yes" />
+    <meta name="x5-fullscreen" content="true" />
+    <meta name="360-fullscreen" content="true" />
+    <meta name="screen-orientation" content="portrait" />
+    <meta name="x5-orientation" content="portrait" />
+    <meta name="x5-page-mode" content="app" />
+    <link rel="icon" href="./assets/favicon.ico?v=20260810140000" />
+    <link
+      rel="preconnect"
+      href="https://xxz-xyzw.hortorgames.com"
+      crossorigin
+    />
+    <link
+      rel="preconnect"
+      href="https://xxz-xyzw-res.hortorgames.com"
+      crossorigin
+    />
+    <script>
+      window.__H5_BUILD_VERSION__ = "20260810140000";
+    </script>
+    <link rel="preload" href="./assets/main.js?v=20260810140000" as="script" />
+    <link
+      rel="preload"
+      href="./assets/cocos2d-js-min.js?v=20260810140000"
+      as="script"
+    />
+
+    <!-- Local helper: account seeding, storage isolation and /api/h5 stub. -->
+    <script src="./config.js"></script>
+    <script src="./ws-trace.js"></script>
+    <script src="./multi-game-storage-bridge.js?v=20261213"></script>
+    <script src="./local-bootstrap.js?v=20261213c"></script>
+
+    <!-- Browser bridge: loads the short-lived role session before game scripts start. -->
+    <script src="./viewport-sync.js?v=20260810140000"></script>
+    <script src="./session-gate.js?v=20260810140000"></script>
+
+    <!-- LZ4 & XXL Crypto & BON Decoder -->
+    <script src="./assets/lz4.js?v=20260810140000"></script>
+    <script src="./assets/lx-cipher.js?v=20260810140000"></script>
+    <script src="./assets/packet-codec.js?v=20260810140000"></script>
+
+    <script>
+      window.__WECHAT_REFERER__ =
+        "https://servicewechat.com/wx0840558555a454ed/326/page-frame.html";
+      window.__WECHAT_UA__ =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf254186b) XWEB/19481";
+    </script>
+    <script src="./boot-loader.js?v=20260810140000"></script>
+
+    <!-- 雪花：内置油猴脚本管理器（游戏功能面板），提供 GM API 并自动加载 userScripts 中已导入的功能脚本 -->
+    <script src="./xh.js?v=20261117000000" charset="utf-8"></script>
+
+    <!-- 增强脚本注册桥：把内置脚本登记进雪花管理器，统一在雪花面板显示每个脚本的开启/关闭按钮。
+         全部默认关闭，开启/关闭后需重新进入游戏生效。必须在 xh.js（雪花）之后加载。 -->
+    <script src="./enhancements/registry.js?v=20261117000000" charset="utf-8"></script>
+    <link
+      rel="stylesheet"
+      crossorigin
+      href="./assets/shell.css?v=20260810140000"
+    />
+  </head>
+  <body>
+    <canvas
+      id="GameCanvas"
+      oncontextmenu="event.preventDefault()"
+      tabindex="0"
+    ></canvas>
+    <div id="splash">
+      <div class="progress-bar stripes">
+        <span style="width: 0%"></span>
+      </div>
+    </div>
+
+    <!-- 上号器数据桥接：先把 IndexedDB 全部账号 BIN 同步到 localStorage，再动态加载 sh1.js -->
+    <!-- 注意：必须放在 body 末尾且 sh1.js 由它加载（不能静态引入），
+         否则 sh1.js 在 head 里渲染面板时 body 不存在会报 appendChild null，
+         而先渲染后播种又会让面板显示空列表 -->
+    <script src="./sh1-bridge.js?v=20261213" charset="utf-8"></script>
+
+    <!-- 从 m.html 进入游戏时不再注入左下角「返回上号器」悬浮按钮：
+         APK 的 WebView 已支持系统返回键回退，浏览器也可用后退/手势；
+         该悬浮按钮会遮挡游戏画面，故移除。 -->
+  </body>
+</html>

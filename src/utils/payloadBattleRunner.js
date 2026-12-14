@@ -16,6 +16,11 @@ const MAX_RECONNECT = 5;
 const RECONNECT_BASE_MS = 10_000;
 
 let activeClient = null;
+
+/** 取当前的战场服客户端（未进场时返回 null），供调试页直接发指令 */
+export function getActivePayloadClient() {
+  return activeClient;
+}
 let running = false;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
@@ -31,7 +36,11 @@ function isNotOpenError(err) {
  * @param {(level: string, msg: string) => void} [log]
  * @returns {Promise<{status: string, detail?: string}>} 启动流程执行结果
  */
-export async function startPayloadBattleFlow(tokenStore, tokenId, log = () => {}) {
+export async function startPayloadBattleFlow(
+  tokenStore,
+  tokenId,
+  log = () => {},
+) {
   if (running) return { status: "busy" };
   if (activeClient) return { status: "already" };
   running = true;
@@ -80,7 +89,8 @@ export async function startPayloadBattleFlow(tokenStore, tokenId, log = () => {}
     }
 
     // 4) 战场连接（复用主服 wsUrl 查询串 + sid2）
-    const conns = tokenStore.wsConnections?.value || tokenStore.wsConnections || {};
+    const conns =
+      tokenStore.wsConnections?.value || tokenStore.wsConnections || {};
     const mainWsUrl = conns[tokenId]?.wsUrl;
     if (!mainWsUrl) {
       if (tempMain) tokenStore.closeWebSocketConnection(tokenId);
@@ -119,7 +129,10 @@ function scheduleReconnect(tokenStore, tokenId, log) {
   }
   const delay = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempts, 60_000);
   reconnectAttempts += 1;
-  log("info", `[蟠桃] ${delay / 1000}s 后自动重连战场（第 ${reconnectAttempts}/${MAX_RECONNECT} 次）`);
+  log(
+    "info",
+    `[蟠桃] ${delay / 1000}s 后自动重连战场（第 ${reconnectAttempts}/${MAX_RECONNECT} 次）`,
+  );
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     try {

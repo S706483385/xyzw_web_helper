@@ -1,7 +1,11 @@
 /**
  * 营地挑战类任务
  * 包含: batchCampChallenge, batchCampChallengePet, batchCampClaimTasks
+ *
+ * 每日上限（10 次攻击 / 3 次成功，通行证 15 / 5）统一走 utils/clubWarLimits.js，
+ * 别再写死 10 和 3。
  */
+import { buildWarBattleTeam, resolveWarLimits } from "@/utils/clubWarLimits";
 
 /**
  * 创建营地挑战类任务执行器
@@ -67,26 +71,18 @@ export function createTasksCampChallenge(deps) {
 
         const lordWeaponId = roleInfoResult?.role?.lordWeaponId || 0;
 
-        // 解析阵容数据，优先使用竞技场阵容
+        // 解析阵容数据：优先游戏里当前生效的阵容（useTeamId），竞技场阵容只作兜底
         const tokenSettings = loadSettings ? loadSettings(tokenId) : {};
-        const formationId = String(tokenSettings?.arenaFormation || 1);
-        const root =
-          presetTeamResult?.presetTeamInfo?.presetTeamInfo ||
-          presetTeamResult?.presetTeamInfo ||
-          {};
-        const teamInfoData =
-          root[formationId]?.teamInfo || root["1"]?.teamInfo || {};
-
-        const battleTeam = {};
-        for (const [pos, hero] of Object.entries(teamInfoData)) {
-          const hid = hero?.heroId ?? hero?.id;
-          if (hid) {
-            battleTeam[pos] = Number(hid);
-          }
-        }
+        const {
+          battleTeam,
+          usedFormation: formationId,
+        } = buildWarBattleTeam(
+          presetTeamResult,
+          tokenSettings?.arenaFormation || 1,
+        );
 
         if (Object.keys(battleTeam).length === 0) {
-          throw new Error(`无法获取阵容${formationId}数据`);
+          throw new Error("没有可用的预置阵容，请先在游戏里配好上阵阵容");
         }
 
         const teamSetParams = {
@@ -119,12 +115,29 @@ export function createTasksCampChallenge(deps) {
         const attackMap = siege.attackMap || {};
         const todayAttack = attackMap[todayKey] || {};
         const attackCnt = todayAttack.attackCnt || 0;
-        const maxAttacks = 10;
+        const successCnt = todayAttack.aSuccessCnt || 0;
+        // 通行证 15 次 / 5 次成功（未开通 10 / 3），令牌识别不到时按未开通
+        const limits = resolveWarLimits({
+          clubInfo: res,
+          roleInfo: roleInfoResult,
+        });
+        const maxAttacks = limits.maxAttack;
+        const maxSuccess = limits.maxSuccess;
 
         if (attackCnt >= maxAttacks) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 今日挑战次数已达上限(${attackCnt}/${maxAttacks})`,
+            message: `${token.name} 今日挑战次数已达上限(${attackCnt}/${maxAttacks})${limits.hasPrivilege ? "（通行证）" : ""}`,
+            type: "warning",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+
+        if (successCnt >= maxSuccess) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 今日成功次数已满(${successCnt}/${maxSuccess})，不再出刀`,
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
@@ -133,7 +146,7 @@ export function createTasksCampChallenge(deps) {
 
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 今日已挑战 ${attackCnt}/${maxAttacks} 次`,
+          message: `${token.name} 今日已挑战 ${attackCnt}/${maxAttacks} 次，已成功 ${successCnt}/${maxSuccess}${limits.hasPrivilege ? "（通行证）" : ""}`,
           type: "info",
         });
 
@@ -152,9 +165,15 @@ export function createTasksCampChallenge(deps) {
           return;
         }
 
-        // 3. 收集所有可挑战的防守者，随机顺序挑战（最多3次）
-        const remainingAttacks = Math.min(maxAttacks - attackCnt, 3);
+        // 3. 收集所有可挑战的防守者，随机顺序挑战
+        //    出刀上限 = min(剩余攻击次数, 剩余成功次数)，成功次数用满后服务器会拒绝出刀
+        const successBudget = Math.max(0, maxSuccess - successCnt);
+        const remainingAttacks = Math.min(
+          maxAttacks - attackCnt,
+          successBudget,
+        );
         let attackCount = 0;
+        let successCount = 0;
 
         // 收集所有未击败的防守者到一个池子
         const availableTargets = [];
@@ -193,6 +212,14 @@ export function createTasksCampChallenge(deps) {
 
         for (const target of availableTargets) {
           if (shouldStop.value || attackCount >= remainingAttacks) break;
+          if (successCount >= successBudget) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 成功次数已用完(${successCount}/${successBudget})，停止出刀`,
+              type: "info",
+            });
+            break;
+          }
 
           const { opponentName, nodeId, defender } = target;
 
@@ -240,6 +267,7 @@ export function createTasksCampChallenge(deps) {
             });
 
             if (isWin) {
+              successCount += 1;
               defender.defeated = true;
             }
           } catch (err) {
@@ -298,7 +326,8 @@ export function createTasksCampChallenge(deps) {
       tokenStatus.value[id] = "waiting";
     });
 
-    const maxRounds = 3;
+    // 最多 5 轮：未开通通行证时下面会按 maxSuccess=3 静默跳过后面两轮
+    const maxRounds = 5;
     for (let round = 1; round <= maxRounds; round++) {
       if (shouldStop.value) break;
 
@@ -333,26 +362,18 @@ export function createTasksCampChallenge(deps) {
 
           const lordWeaponId = roleInfoResult?.role?.lordWeaponId || 0;
 
-          // 解析阵容数据，优先使用竞技场阵容
+          // 解析阵容数据：优先游戏里当前生效的阵容（useTeamId）
           const tokenSettings = loadSettings ? loadSettings(tokenId) : {};
-          const formationId = String(tokenSettings?.arenaFormation || 1);
-          const root =
-            presetTeamResult?.presetTeamInfo?.presetTeamInfo ||
-            presetTeamResult?.presetTeamInfo ||
-            {};
-          const teamInfoData =
-            root[formationId]?.teamInfo || root["1"]?.teamInfo || {};
-
-          const battleTeam = {};
-          for (const [pos, hero] of Object.entries(teamInfoData)) {
-            const hid = hero?.heroId ?? hero?.id;
-            if (hid) {
-              battleTeam[pos] = Number(hid);
-            }
-          }
+          const {
+            battleTeam,
+            usedFormation: formationId,
+          } = buildWarBattleTeam(
+            presetTeamResult,
+            tokenSettings?.arenaFormation || 1,
+          );
 
           if (Object.keys(battleTeam).length === 0) {
-            throw new Error(`无法获取阵容${formationId}数据`);
+            throw new Error("没有可用的预置阵容，请先在游戏里配好上阵阵容");
           }
 
           const teamSetParams = {
@@ -366,6 +387,49 @@ export function createTasksCampChallenge(deps) {
             message: `${token.name} 使用阵容${formationId}: ${Object.values(battleTeam).join(", ")}`,
             type: "info",
           });
+
+          // 宠物是「保底位」：先看今日剩余次数，成功次数用完就不再打，
+          // 上限按通行证动态取（3 或 5），别写死 3 轮
+          const petClubRes = await tokenStore
+            .sendMessageWithPromise(tokenId, "club_getinfo", {}, 8000)
+            .catch(() => null);
+          const petLimits = resolveWarLimits({
+            clubInfo: petClubRes,
+            roleInfo: roleInfoResult,
+          });
+          const petNow = new Date();
+          const petTodayKey =
+            String(petNow.getFullYear() % 100).padStart(2, "0") +
+            String(petNow.getMonth() + 1).padStart(2, "0") +
+            String(petNow.getDate()).padStart(2, "0");
+          const petToday =
+            (petClubRes?.siege?.attackMap || {})[petTodayKey] || {};
+          const petAttackCnt = Number(petToday.attackCnt || 0);
+          const petSuccessCnt = Number(petToday.aSuccessCnt || 0);
+
+          if (round > petLimits.maxSuccess) {
+            // 未开通通行证时只打 3 次，第 4、5 轮直接跳过，不刷日志
+            tokenStatus.value[tokenId] = "completed";
+            return;
+          }
+          if (petSuccessCnt >= petLimits.maxSuccess) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 今日成功次数已满(${petSuccessCnt}/${petLimits.maxSuccess})，跳过宠物保底`,
+              type: "warning",
+            });
+            tokenStatus.value[tokenId] = "completed";
+            return;
+          }
+          if (petAttackCnt >= petLimits.maxAttack) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 今日挑战次数已满(${petAttackCnt}/${petLimits.maxAttack})，跳过宠物保底`,
+              type: "warning",
+            });
+            tokenStatus.value[tokenId] = "completed";
+            return;
+          }
 
           // 挑战宠物
           const attackRes = await tokenStore.sendMessageWithPromise(

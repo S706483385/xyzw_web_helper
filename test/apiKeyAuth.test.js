@@ -83,8 +83,13 @@ test("the API middleware precedes every API route and leaves health public", asy
   assert.ok(middleware);
   const apiRoutes = routes.filter(({ path }) => path.startsWith("/api/"));
   assert.ok(apiRoutes.some(({ path }) => path === "/api/tasks/:id/run"));
-  for (const route of apiRoutes)
+  for (const route of apiRoutes) {
+    // /api/sync/* 走登录态（requireUser），故意排在 api-key 中间件之前：
+    // 跨端同步码是给普通用户用的，不该要求后端 API key
+    if (route.path === "/api/sync" || route.path.startsWith("/api/sync/"))
+      continue;
     assert.ok(route.position > middleware.position, route.path);
+  }
   assert.ok(
     routes.find(({ path }) => path === "/health").position <
       middleware.position,

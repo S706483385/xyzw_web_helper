@@ -149,7 +149,7 @@ export function registerDefaultCommands(reg) {
     .registerHeartbeat()
     // 角色/系统
     .register("role_getroleinfo", {
-      clientVersion: "2.21.2-fa918e1997301834-wx",
+      clientVersion: "2.43.4-a7db1319a3025acb-wx",
       inviteUid: 0,
       platform: "hortor",
       platformExt: "mix",
@@ -347,6 +347,28 @@ export function registerDefaultCommands(reg) {
     .register("nightmare_claimweekreward")
     .register("nightmare_clickturntable")
     .register("nightmare_claimturnrewardtimes")
+    // 蟠桃/盐场战场服实时指令（PR #440 逆向：战场服 = domainName + sid2）
+    .register("payload_enterbf", { bfId: "" })
+    .register("payload_ping", { bfId: "" })
+    .register("payload_setbattleteam", {
+      bfId: "",
+      battleTeam: [],
+      lordWeaponId: 0,
+      petUId: "",
+    })
+    .register("payload_startbattle", { bfId: "", targetId: 0 })
+    .register("payload_startmarch", { bfId: "", carId: 0, path: [] })
+    .register("payload_cancelmarch", { bfId: "" })
+    .register("payload_useskill", { bfId: "", point: 0, skillId: 0 })
+    .register("payload_useitem", { bfId: "", carId: 0 })
+    .register("payload_getteaminfo", { bfId: "", roleId: 0 })
+    .register("payload_startchangepath", { bfId: "" })
+    .register("payload_startpickitem", { bfId: "" })
+    .register("payload_updateflag", { bfId: "" })
+
+    // 星级挑战（星级罗盘）
+    .register("nmext_claimstarreward")
+    .register("nmext_drawturntable", { itemId: 0 })
     .register("dungeon_selecthero")
     .register("bosstower_gethelprank")
     .register("dungeon_buymerchant")
@@ -364,6 +386,8 @@ export function registerDefaultCommands(reg) {
     .register("activity_getlotteryinfo")
     .register("activity_lottery")
     .register("activity_claimsignreward")
+    // 累抽奖励：id 为档位 id（135 起逐档 +1）
+    .register("activity_claimlotterycumulative", { id: 0 })
     .register("activity_commonbuygoods")
     .register("legion_getpayloadtask")
     .register("legion_getpayloadkillrecord")
@@ -436,6 +460,11 @@ export function registerDefaultCommands(reg) {
     .register("matchteam_memberprepare", { teamId: "" })
     .register("matchteam_getteaminfo", { teamId: "" })
     .register("matchteam_dismiss", { teamId: "" })
+    // 星级挑战（功德簿）队伍录入：lockIds 一次可锁多人，回执只带 teamId，
+    // 成员是否已录入看 fightRoleBase[].lockedTime（时间戳，0 表示未录入）
+    .register("matchteam_lock", { teamId: "", lockIds: [] })
+    // 踢人：只能踢未录入成员，回执带完整 teamInfo
+    .register("matchteam_kick", { teamId: "", kickRoleId: 0 })
     // 十殿开团：队长进入房间（房间号由 nightmare_roominfo_notify 推送，不在返回值里）
     .register("matchteam_openteam", { teamId: "" })
     // 十殿战斗：指定上场者 / 发起战斗（服务端模拟，请求体只有 roomId + roleId）/ 队长确认本层完成
@@ -1176,7 +1205,9 @@ export class XyzwWebSocketClient {
         // 便于和游戏页抓到的同一命令做字节级对比（仅开发环境）
         if (
           import.meta.env?.DEV &&
-          /^matchteam_|^team_setteam$/.test(raw.cmd)
+          /^matchteam_|^team_setteam$|^activity_|^nightmare_|^nmext_|^role_getroleinfo$/.test(
+            raw.cmd,
+          )
         ) {
           try {
             const bytes = new Uint8Array(bin);
@@ -1339,6 +1370,8 @@ export class XyzwWebSocketClient {
       nightmare_clickturntableresp: "nightmare_clickturntable",
       // 领额外次数的回执复用 clickturntableresp
       nightmare_claimturnrewardtimesresp: "nightmare_claimturnrewardtimes",
+      nmext_claimstarrewardresp: "nmext_claimstarreward",
+      nmext_drawturntableresp: "nmext_drawturntable",
       fight_startlevelresp: "fight_startlevel",
       fight_calcleveltimeresp: "fight_calcleveltime",
       fight_levelresp: "fight_level",

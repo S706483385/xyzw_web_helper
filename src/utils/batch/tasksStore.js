@@ -4,6 +4,8 @@
  * store_syncpurchaseconfig, collection_claimfreereward
  */
 
+import { getGoodsFinalPrice, getGoodsName } from "../shopGoodsPrice";
+import { loadShopPlan, planGoodsIds } from "../shopPlan";
 import {
   compareBlackMarketPurchaseLists,
   normalizeBlackMarketPurchaseList,
@@ -549,10 +551,203 @@ export function createTasksStore(deps) {
     shouldStop.value = false;
   };
 
+  /**
+   * 黑市一键采购：按账号已保存的「购买计划」执行。
+   *
+   * 计划在「个人日常」页的黑市商品卡片里配置（勾选商品 + 心理价 + 刷新次数）。
+   * 没配计划的账号跳过并提示去处；现价高于心理价的商品不买；
+   * 金砖不够时立即停手，不把余额花穿。
+   * 日志只留一行：买了几个、分别是什么、刷了几次、哪些因超价/金砖不足没买。
+   */
+  const store_purchaseByPlan = async () => {
+    if (selectedTokens.value.length === 0) return;
+
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    const taskPromises = selectedTokens.value.map(async (tokenId) => {
+      if (shouldStop.value) return;
+
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+      const nameOf = (goodsId) => getGoodsName(goodsId) || `${goodsId} 号`;
+      const goldNow = () =>
+        Number(tokenStore.gameData?.roleInfo?.role?.diamond ?? 0) || 0;
+
+      try {
+        await ensureConnection(tokenId);
+
+        const plan = loadShopPlan(tokenId);
+        const planIds = planGoodsIds(plan);
+        if (!planIds.length) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name}：没有黑市购买计划，请先到「个人日常」页创建计划`,
+            type: "warning",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+
+        // 先刷一次余额，后面的金砖判断才不是 0
+        await tokenStore.sendGetRoleInfo(tokenId).catch(() => null);
+
+        const maxRefresh = Math.max(0, Number(plan.maxRefresh) || 0);
+        const bought = [];
+        // 多轮刷新时同一件商品可能反复被判超价，按 goodsId 去重，只留最后一次的价格
+        const tooExpensive = new Map();
+        const failed = new Map();
+        const missing = new Set();
+        let refreshUsed = 0;
+        let goldShortAt = null;
+
+        const readRows = async () => {
+          const res = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "store_goodslist",
+            { storeId: 1 },
+            15000,
+          );
+          const goods = res?.goodsList ?? {};
+          return Object.entries(goods).map(([id, value]) => ({
+            goodsId: Number(id),
+            ...(value || {}),
+          }));
+        };
+
+        /** 跑一轮：把这批里还没买到的逐件过一遍，返回本轮买到的件数 */
+        const runRound = async () => {
+          const rows = await readRows();
+          let boughtThisRound = 0;
+
+          for (const goodsId of planIds) {
+            if (shouldStop.value || goldShortAt !== null) break;
+
+            const row = rows.find((r) => Number(r.goodsId) === Number(goodsId));
+            if (!row) {
+              missing.add(nameOf(goodsId));
+              continue;
+            }
+            // 本批已经买过（买过一次就算，不重复提交）
+            if (Number(row.buy_quantity ?? 0) >= 1) continue;
+
+            const limit = Number(plan.items[String(goodsId)]) || 0;
+            const price = getGoodsFinalPrice(goodsId, row.discount);
+            if (price == null) {
+              missing.add(nameOf(goodsId));
+              continue;
+            }
+            if (price > limit) {
+              tooExpensive.set(goodsId, `${nameOf(goodsId)}(${price} > ${limit})`);
+              continue;
+            }
+            // 金砖前置判断：不够就停手，别等服务端报错
+            const gold = goldNow();
+            if (price > gold) {
+              goldShortAt = gold;
+              break;
+            }
+
+            try {
+              await tokenStore.sendMessageWithPromise(
+                tokenId,
+                "store_buy",
+                { goodsId },
+                8000,
+              );
+              bought.push(`${nameOf(goodsId)} ${price}`);
+              boughtThisRound += 1;
+              await sleep(delayConfig.action);
+              await tokenStore.sendGetRoleInfo(tokenId).catch(() => null);
+            } catch (error) {
+              failed.set(goodsId, `${nameOf(goodsId)}(${error?.message ?? "失败"})`);
+            }
+          }
+          return boughtThisRound;
+        };
+
+        await runRound();
+
+        // 还有没买到的、且计划允许刷新，就刷新继续
+        while (!shouldStop.value && refreshUsed < maxRefresh) {
+          if (goldShortAt !== null) break;
+          const rows = await readRows();
+          const pending = planIds.filter((goodsId) => {
+            const row = rows.find((r) => Number(r.goodsId) === Number(goodsId));
+            return Number(row?.buy_quantity ?? 0) < 1;
+          });
+          if (!pending.length) break;
+
+          await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "store_refresh",
+            { storeId: 1 },
+            15000,
+          );
+          // 给服务端落新数据的时间
+          await sleep(600);
+          refreshUsed += 1;
+          await runRound();
+        }
+
+        // ---- 一行汇总 ----
+        const parts = [];
+        parts.push(
+          bought.length
+            ? `买了 ${bought.length} 个：${bought.join("、")}`
+            : "没有买到商品",
+        );
+        if (refreshUsed) parts.push(`刷新 ${refreshUsed} 次`);
+        if (goldShortAt !== null) {
+          parts.push(`金砖不足（剩 ${goldShortAt}），已停止购买`);
+        }
+        if (tooExpensive.size) {
+          parts.push(
+            `${tooExpensive.size} 个超出计划金额未买：${[...tooExpensive.values()].join("、")}`,
+          );
+        }
+        if (failed.size) {
+          parts.push(`${failed.size} 个购买失败：${[...failed.values()].join("、")}`);
+        }
+        if (missing.size) {
+          parts.push(`本批没有：${[...missing].join("、")}`);
+        }
+
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name}：${parts.join("；")}`,
+          type: bought.length ? "success" : "info",
+        });
+        tokenStatus.value[tokenId] = "completed";
+      } catch (error) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 黑市采购出错：${error.message}`,
+          type: "error",
+        });
+        tokenStatus.value[tokenId] = "failed";
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+      }
+    });
+
+    await Promise.all(taskPromises);
+
+    currentRunningTokenId.value = null;
+    isRunning.value = false;
+    shouldStop.value = false;
+  };
+
   return {
     legion_storebuygoods,
     legionStoreBuySkinCoins,
     store_purchase,
+    store_purchaseByPlan,
     store_syncpurchaseconfig,
     collection_claimfreereward,
   };
