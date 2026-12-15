@@ -196,6 +196,28 @@ pnpm run lint     # 代码检查和修复
 pnpm run format   # 代码格式化
 ```
 
+### 本地一键启动（Windows）
+
+`pnpm run dev` / `pnpm run preview` 只启动前端，`/auth`、`/api/*`、`/frontend-log` 都代理到
+`http://127.0.0.1:3001` 的 `render-backend`，后端没起来就会在控制台看到
+`ECONNREFUSED 127.0.0.1:3001`。用下面两个脚本可以一次起齐：
+
+```bat
+start-dev.bat        :: 开发模式：后端 3001 + vite dev 3000
+start-preview.bat    :: 预览模式：后端 3001 + build + vite preview 4173
+start-preview.bat --check   :: 只做自检（依赖/.env/端口），不启动服务
+```
+
+脚本会自动安装缺失依赖、在 `render-backend\.env` 不存在时生成
+`PORT=3001` / `API_KEY=xyzw-local-dev-key`（须与 `vite.config.js` 的默认值一致），
+并用 `render-backend\whitelist.example.json` 初始化白名单（默认 `xyzw` / `123456`）。
+
+想让后端登录后自动隐藏启动，可以注册计划任务：
+
+```powershell
+schtasks /create /tn "XYZW-Backend-3001" /tr "wscript.exe \"%CD%\render-backend\start-hidden.vbs\"" /sc onlogon /delay 0000:20 /f
+```
+
 ### 桌面版打包（Windows / macOS）
 
 桌面外壳位于独立的 `desktop/` 目录，不修改原版源码、路由或 Web 构建配置。
