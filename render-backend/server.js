@@ -447,8 +447,66 @@ function registerCron(task) {
   }
 }
 
+/**
+ * 用环境变量播种管理员账号，让账号体系跟着部署走而不是跟着机器走。
+ * whitelist.json 是本地文件（已 gitignore），换台电脑/换个容器就是空的，
+ * 这里在启动时按 ADMIN_USERNAME / ADMIN_PASSWORD 兜底创建同一个管理员：
+ * - 账号不存在：直接创建（role=admin）
+ * - 账号已存在：确保是启用状态的 admin；密码只在 ADMIN_RESET_PASSWORD=1 时覆盖，
+ *   避免每次重启把用户后来改过的密码冲掉
+ */
+function bootstrapAdminFromEnv() {
+  const username = String(
+    process.env.ADMIN_USER || process.env.ADMIN_USERNAME || "",
+  ).trim();
+  const password = String(process.env.ADMIN_PASSWORD || "");
+  const resetPassword = String(process.env.ADMIN_RESET_PASSWORD || "") === "1";
+
+  if (!username || !password) {
+    if (!listUsers().length) {
+      addLog(
+        "WARN",
+        "auth",
+        "白名单为空且未配置 ADMIN_USERNAME/ADMIN_PASSWORD，将无法登录（请在 .env 里补上）",
+      );
+    }
+    return;
+  }
+
+  const existing = findUser(username);
+  try {
+    if (!existing) {
+      createUser({
+        username,
+        password,
+        role: "admin",
+        note: "由 ADMIN_USERNAME/ADMIN_PASSWORD 环境变量播种",
+      });
+      addLog("INFO", "auth", `已按环境变量创建管理员: ${username}`);
+      return;
+    }
+    const patch = {};
+    if (existing.role !== "admin") patch.role = "admin";
+    if (existing.enabled === false) patch.enabled = true;
+    if (resetPassword) patch.password = password;
+    if (Object.keys(patch).length) {
+      updateUser(username, patch);
+      addLog(
+        "INFO",
+        "auth",
+        `已按环境变量修正管理员: ${username}（${Object.keys(patch).join(", ")}）`,
+      );
+    }
+  } catch (error) {
+    addLog("ERROR", "auth", `环境变量播种管理员失败: ${error.message}`, {
+      username,
+    });
+  }
+}
+
 async function init() {
   addLog("INFO", "server", "服务器启动中...");
+  bootstrapAdminFromEnv();
   addLog(
     "INFO",
     "server",

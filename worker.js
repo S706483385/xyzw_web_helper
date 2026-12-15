@@ -1,9 +1,71 @@
+/**
+ * 需要转发给 render-backend 的路径。
+ * 静态托管（Cloudflare Pages / GitHub Pages / 只放 dist 的 nginx）本身没有账户体系，
+ * 配置 BACKEND_ORIGIN 后这些请求才会真正到达后端；未配置时继续走静态回退，
+ * 前端 backendProbe 会判定「无后端」并跳过登录，行为与之前一致。
+ */
+function isBackendPath(pathname) {
+  if (pathname === "/auth" || pathname.startsWith("/auth/")) return true;
+  if (pathname.startsWith("/frontend-log")) return true;
+  if (pathname === "/health") return true;
+  if (!pathname.startsWith("/api/")) return false;
+  // 三方代理前缀由下面的 proxies 处理，不能抢走
+  const external = ["/api/hortor", "/api/weixin", "/api/link-games"];
+  return !external.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
+
+async function proxyToBackend(request, url, backendOrigin) {
+  const target = new URL(url.pathname + url.search, backendOrigin);
+  const headers = new Headers(request.headers);
+  headers.delete("host");
+  headers.set("x-forwarded-host", url.host);
+  headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
+  let body;
+  if (!["GET", "HEAD"].includes(request.method)) {
+    body = request.body;
+  }
+  try {
+    const upstream = await fetch(
+      new Request(target.toString(), {
+        method: request.method,
+        headers,
+        body,
+        redirect: "manual",
+        duplex: body ? "half" : undefined,
+      }),
+    );
+    const responseHeaders = new Headers(upstream.headers);
+    responseHeaders.delete("content-encoding");
+    responseHeaders.delete("content-length");
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: responseHeaders,
+    });
+  } catch (error) {
+    return new Response(
+      JSON.stringify({ error: `后端不可达：${error.message}` }),
+      {
+        status: 502,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      },
+    );
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith("/api/link-games/")) {
       return handleGameResource(request);
+    }
+
+    // 账户体系 / 同步码 / 推关 / 埋点：转发到后端（需在部署环境里配置 BACKEND_ORIGIN）
+    if (env.BACKEND_ORIGIN && isBackendPath(url.pathname)) {
+      return proxyToBackend(request, url, env.BACKEND_ORIGIN);
     }
 
     // CORS headers

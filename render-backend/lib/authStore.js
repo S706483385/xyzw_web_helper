@@ -69,6 +69,11 @@ function loadExampleUsers() {
   }
 }
 
+/** 环境变量里配置的管理员账号名（ADMIN_USER 为主，兼容 ADMIN_USERNAME 写法） */
+function adminUserFromEnv() {
+  return (process.env.ADMIN_USER || process.env.ADMIN_USERNAME || "").trim();
+}
+
 /**
  * 首次启动（或用户列表为空）时建一个初始管理员。
  * 账号来源优先级：.env 的 ADMIN_USER / ADMIN_PASSWORD → 内置 admin / admin123456。
@@ -79,7 +84,7 @@ function ensureBootstrapUser() {
   if (store.users.length) return store;
 
   // 优先用仓库里的默认账号模板（xyzw），环境变量 ADMIN_USER 仍可覆盖
-  if (!process.env.ADMIN_USER) {
+  if (!adminUserFromEnv()) {
     const seeded = loadExampleUsers();
     if (seeded.length) {
       store.users = seeded;
@@ -93,7 +98,7 @@ function ensureBootstrapUser() {
     }
   }
 
-  const username = (process.env.ADMIN_USER || DEFAULT_ADMIN_USER).trim();
+  const username = adminUserFromEnv() || DEFAULT_ADMIN_USER;
   const password = process.env.ADMIN_PASSWORD || DEFAULT_ADMIN_PASSWORD;
   const isDefault = password === DEFAULT_ADMIN_PASSWORD;
 

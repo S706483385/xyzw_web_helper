@@ -218,6 +218,35 @@ start-preview.bat --check   :: 只做自检（依赖/.env/端口），不启动�
 schtasks /create /tn "XYZW-Backend-3001" /tr "wscript.exe \"%CD%\render-backend\start-hidden.vbs\"" /sc onlogon /delay 0000:20 /f
 ```
 
+### 账号与部署的关系（为什么换台电脑就要重新建号）
+
+账号存放在 `render-backend/whitelist.json`，这个文件已被 `.gitignore` 排除——它是运行时
+数据，不进仓库，所以不会随 `git clone` / 推送同步。默认行为是：
+
+- 白名单为空且没有配置环境变量时：用 `whitelist.example.json` 播种默认号（`xyzw` / `123456`）
+- 配置了 `ADMIN_USER` / `ADMIN_PASSWORD` 时：直接播种这一个管理员，不再生成示例号
+
+想让账号"跟着部署走"，在 `render-backend/.env`（或 Docker 的 `.env.docker`）里写：
+
+```bash
+ADMIN_USER=admin
+ADMIN_PASSWORD=你的密码
+# 想让上面的密码强制覆盖已有账号（会顶掉用户自己改过的密码）：
+# ADMIN_RESET_PASSWORD=1
+```
+
+启动时 server.js 会确保这个账号存在且是启用状态的 admin；已存在时不会动它的密码。
+
+**多台电脑共用一套账号**有两种做法：
+
+1. 一台机器（或云主机）跑后端，其他电脑浏览器直接访问 `http://<那台机器IP>:4173`（或 Docker 的 `:8080`）——
+   推荐，账号、日志、白名单只有一份
+2. 每台机器各自跑，把 `render-backend/.env` 一起带过去（内容相同即可）
+
+**静态托管（Cloudflare Pages 等）**：默认没有 `/auth`，前端探测不到后端就会跳过登录。
+在 Pages 的环境变量里配 `BACKEND_ORIGIN=https://你的后端地址` 后，`worker.js` 会把
+`/auth/*`、`/api/*`（三方代理前缀除外）、`/frontend-log`、`/health` 反代到后端，登录才真正可用。
+
 ### 桌面版打包（Windows / macOS）
 
 桌面外壳位于独立的 `desktop/` 目录，不修改原版源码、路由或 Web 构建配置。
