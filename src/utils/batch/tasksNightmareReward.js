@@ -11,7 +11,7 @@ import { runWithDailyTaskLock } from "@/utils/dailyTaskState";
  * 流程：领铃铛 → 把剩余次数全部 roll 掉 → 尝试领额外次数 → 领到就继续 roll → 领不到就结束。
  * 判定完全以服务端回执为准，不硬编码“5 次”规则（服务端拒绝就当成没有可领次数）。
  */
-import { formatRewardNames } from "@/utils/itemNames";
+import { createRewardAccumulator, formatRewardNames } from "@/utils/itemNames";
 
 /** 单次 roll 之间的间隔（ms）。实测服务端没有强制 CD，界面那圈是纯客户端动画 */
 const ROLL_DELAY_MS = 1000;
@@ -85,12 +85,14 @@ export function createTasksNightmareReward(deps) {
             tokenStore.sendMessageWithPromise(tokenId, cmd, params, timeout);
           const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+          // 本次执行的全部奖励（铃铛 / roll / 额外次数 / 功德簿），最后汇成一行总结
+          const rewardAcc = createRewardAccumulator();
+          let bellClaims = 0;
+
           // 1) 先读一次状态，拿到剩余次数与已 roll 记录
           let left = 0;
-          let roleInfo = null;
           try {
             const info = await send("nightmare_getroleinfo", {});
-            roleInfo = info;
             left = Number(info?.weekAward?.turntableLeftCnt ?? 0);
             const rolled = Object.keys(
               info?.weekAward?.turntableReward || {},
@@ -104,6 +106,8 @@ export function createTasksNightmareReward(deps) {
           try {
             const res = await send("nightmare_claimweekreward", {});
             left = Number(res?.weekAward?.turntableLeftCnt ?? left);
+            bellClaims += 1;
+            rewardAcc.add(res?.reward);
             log(
               `领取铃铛：${formatRewardNames(res?.reward)}｜可 roll ${left} 次`,
               "success",
@@ -123,6 +127,7 @@ export function createTasksNightmareReward(deps) {
                 const res = await send("nightmare_clickturntable", {});
                 left = Number(res?.weekAward?.turntableLeftCnt ?? left - 1);
                 rolls += 1;
+                rewardAcc.add(res?.reward);
                 const conf =
                   res?.confIdList && res.confIdList.length
                     ? `（conf ${res.confIdList.join(",")}）`
@@ -140,15 +145,28 @@ export function createTasksNightmareReward(deps) {
 
             if (shouldStop.value || left > 0) break;
 
-            // 4) 尝试领取额外次数；服务端拒绝就说明没有可领的了
+            // 4) 尝试领取额外次数；真正没有时会返回空奖励且可 roll 次数不增加
+            //    （实测「领取额外次数：无奖励｜可 roll 0 次」），不能只凭请求成功就计一次
             try {
+              const before = left;
               const res = await send("nightmare_claimturnrewardtimes", {});
               const newLeft = Number(
-                res?.weekAward?.turntableLeftCnt ?? left + 1,
+                res?.weekAward?.turntableLeftCnt ?? before + 1,
               );
+              const reward = Array.isArray(res?.reward) ? res.reward : [];
+              const hasReward = reward.some(
+                (item) => Number(item?.value ?? 0) > 0,
+              );
+              if (newLeft <= before && !hasReward) {
+                log(
+                  `没有可领取的额外次数了（可 roll ${newLeft} 次，无奖励）`,
+                );
+                break;
+              }
               extraTurns += 1;
+              rewardAcc.add(reward);
               log(
-                `领取额外次数：${formatRewardNames(res?.reward)}｜可 roll ${newLeft} 次`,
+                `领取额外次数：${formatRewardNames(reward)}｜可 roll ${newLeft} 次`,
                 "success",
               );
               left = newLeft;
@@ -161,44 +179,59 @@ export function createTasksNightmareReward(deps) {
             }
           }
 
+          // 5) 功德簿进度奖励放最后：不信本地读到的 bookScore / bookRewardConfId
+          //    （真机上 nightMareData 里这两个值常常是 0，会误判成「已领到第 0 档」直接跳过，
+          //     导致明明有档位可领却漏领）。这里改成不看分数，直接发 nightmare_claimbook。
+          //    注意：没有可领档位时服务端**不报错**，而是返回 ok + 空奖励
+          //    （实测连发 5 次会得到 1 条有奖 + 4 条「无奖励」且档位号不变），
+          //    所以以「回执里有没有 value > 0 的奖励」作为是否领到的判据，空奖励即停。
           let bookClaimed = 0;
-
-          // 5) 功德簿进度奖励放最后：即便没有铃铛/次数也照样检查（每 10 分一档，最高 5 档）
-          try {
-            const nm = roleInfo?.nightMareData || {};
-            let score = Number(nm.bookScore) || 0;
-            let confId = Number(nm.bookRewardConfId) || 0;
-            const target = Math.min(5, Math.floor(score / 10));
-            if (target <= confId) {
-              log(`功德簿：${score} 分，已领到第 ${confId} 档`);
-            } else {
-              for (let i = 0; i < 5 && confId < target; i++) {
-                if (shouldStop.value) break;
-                const res = await send("nightmare_claimbook", {});
+          for (let i = 0; i < 5; i++) {
+            if (shouldStop.value) break;
+            try {
+              const res = await send("nightmare_claimbook", {});
+              const reward = Array.isArray(res?.reward) ? res.reward : [];
+              const hasReward = reward.some(
+                (item) => Number(item?.value ?? 0) > 0,
+              );
+              if (!hasReward) {
                 log(
-                  `功德簿第 ${confId + 1} 档：${formatRewardNames(res?.reward)}`,
-                  "success",
+                  bookClaimed
+                    ? `功德簿已领完（本次共领 ${bookClaimed} 档）`
+                    : "功德簿暂无可领档位（服务端返回空奖励）",
                 );
-                bookClaimed += 1;
-                confId = Number(res?.nightMare?.bookRewardConfId ?? confId + 1);
-                score = Number(res?.nightMare?.bookScore ?? score);
-                await sleep(600);
+                break;
               }
+              const nextConf = Number(res?.nightMare?.bookRewardConfId);
+              bookClaimed += 1;
+              rewardAcc.add(reward);
+              log(
+                `功德簿第 ${Number.isFinite(nextConf) && nextConf > 0 ? nextConf : bookClaimed} 档：${formatRewardNames(reward)}`,
+                "success",
+              );
+            } catch (error) {
+              log(
+                bookClaimed
+                  ? `功德簿已领完（本次共领 ${bookClaimed} 档）：${shortError(error)}`
+                  : `功德簿暂无可领档位：${shortError(error)}`,
+              );
+              break;
             }
-          } catch (error) {
-            log(`功德簿领取跳过：${shortError(error)}`);
+            await sleep(600);
           }
 
           tokenStatus.value[tokenId] =
             rolls || bookClaimed ? "completed" : "pending";
+          // 总结：本次执行了多少次、合计拿到什么
           const doneParts = [];
+          if (bellClaims) doneParts.push(`领铃铛 ${bellClaims} 次`);
           if (rolls) doneParts.push(`roll ${rolls} 次`);
           if (extraTurns) doneParts.push(`领额外次数 ${extraTurns} 次`);
           if (bookClaimed) doneParts.push(`功德簿 ${bookClaimed} 档`);
           log(
             doneParts.length
-              ? `完成：${doneParts.join("，")}`
-              : "没有可执行的 roll（铃铛未领取或已用完），功德簿也无可领档位",
+              ? `总结：本次${doneParts.join("、")}，累计获得：${rewardAcc.format()}`
+              : "总结：本次没有可执行的 roll（铃铛未领取或已用完），功德簿也无可领档位",
             doneParts.length ? "success" : "warning",
           );
         });
