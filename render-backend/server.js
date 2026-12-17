@@ -29,6 +29,8 @@ import {
 } from "./lib/authStore.js";
 import { clientIp, readUserToken, signToken, verifyToken } from "./lib/authToken.js";
 import { GameClient } from "./lib/gameClient.js";
+import { runApexGuess } from "./lib/apexGuess.js";
+import { createLocalStore } from "./lib/localStore.js";
 import { PushingRunner } from "./lib/pushingRunner.js";
 import {
   createSyncCode,
@@ -58,10 +60,12 @@ app.use(express.json({ limit: "1mb" }));
 // 相关路由统一返回 503，而不是让整个进程起不来。
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
-const supabase =
-  SUPABASE_URL && SUPABASE_KEY
-    ? createClient(SUPABASE_URL, SUPABASE_KEY)
-    : null;
+// 有 Supabase 配置就用 Supabase；没有则退回本地 JSON 存储，
+// 这样任务调度（tokens / cron_tasks / task_logs）在没有云数据库时也能 7×24 跑。
+const USING_SUPABASE = Boolean(SUPABASE_URL && SUPABASE_KEY);
+const supabase = USING_SUPABASE
+  ? createClient(SUPABASE_URL, SUPABASE_KEY)
+  : createLocalStore();
 
 // ==================== 任务定义 ====================
 const TASK_DEFINITIONS = {
@@ -170,6 +174,25 @@ const TASK_DEFINITIONS = {
       { cmd: "legacy_claimhangup", params: {} },
     ],
   },
+  // 逐鹿盐山竞猜：场次与队伍要现查现选，不是固定命令序列，
+  // 由 lib/apexGuess.js 里的动态执行器完成（dynamic: true）。
+  apexGuess: {
+    name: "逐鹿盐山竞猜",
+    dynamic: "apexGuess",
+  },
+};
+
+/**
+ * 动态任务处理器：需要先读服务器状态再决定发什么命令的任务挂在这里。
+ * 签名 (client, { taskId, tokenName, log }) => Promise<{ summary }>
+ */
+const DYNAMIC_HANDLERS = {
+  apexGuess: (client, ctx) =>
+    runApexGuess(client, {
+      log: (text) => {
+        ctx.log(text);
+      },
+    }),
 };
 
 // ==================== 日志存储 ====================
@@ -220,12 +243,8 @@ function addLog(level, category, message, meta = {}) {
 
 // ==================== Token 加载 ====================
 async function loadTokens() {
-  // 本地只跑前端日志/推关时没有配置 Supabase，这里直接返回空表，
-  // 否则 supabase 为 null 会在 .from() 上抛 TypeError，/api/pushing/start 变成 500
-  if (!supabase) {
-    addLog("WARN", "supabase", "未配置数据库，跳过 token 库加载");
-    return [];
-  }
+  // supabase 客户端始终存在（Supabase 或本地 JSON 存储），这里无需判空
+
   const { data, error } = await supabase
     .from("tokens")
     .select("*")
@@ -274,8 +293,8 @@ async function executeTask(task) {
     return;
   }
 
-  // 收集所有需要执行的命令（去重）
-  const allCommands = [];
+  // 编排执行步骤：固定命令按顺序去重排队，动态任务（如逐鹿盐山竞猜）保留为一步
+  const steps = [];
   const seenCmds = new Set();
   for (const key of taskKeys) {
     const taskDef = TASK_DEFINITIONS[key];
@@ -283,15 +302,25 @@ async function executeTask(task) {
       addLog("WARN", "task", `未知任务类型: ${key}，跳过`, { taskId: task.id });
       continue;
     }
+    if (taskDef.dynamic) {
+      if (!DYNAMIC_HANDLERS[taskDef.dynamic]) {
+        addLog("WARN", "task", `动态任务未实现: ${taskDef.dynamic}，跳过`, {
+          taskId: task.id,
+        });
+        continue;
+      }
+      steps.push({ type: "dynamic", key, name: taskDef.name });
+      continue;
+    }
     for (const cmd of taskDef.commands) {
       const cmdKey = cmd.cmd + JSON.stringify(cmd.params);
       if (!seenCmds.has(cmdKey)) {
         seenCmds.add(cmdKey);
-        allCommands.push(cmd);
+        steps.push({ type: "cmd", cmd });
       }
     }
   }
-  if (allCommands.length === 0) {
+  if (steps.length === 0) {
     addLog("ERROR", "task", "没有有效的命令可执行", { taskId: task.id });
     return;
   }
@@ -341,23 +370,52 @@ async function executeTask(task) {
         });
       }
 
-      const cmdResults = await client.executeBatch(allCommands, 800);
+      for (const step of steps) {
+        if (step.type === "cmd") {
+          const { cmd, params, timeout } = step.cmd;
+          try {
+            await client.sendWithPromise(cmd, params, timeout || 8000);
+            addLog("INFO", "task", `[${token.name}] ${cmd}: OK`, {
+              taskId: task.id,
+            });
+            await logToDb(task.id, token.name, cmd, "success");
+          } catch (err) {
+            addLog("ERROR", "task", `[${token.name}] ${cmd}: ${err.message}`, {
+              taskId: task.id,
+            });
+            await logToDb(task.id, token.name, cmd, "error", err.message);
+          }
+          await sleep(800);
+          continue;
+        }
 
-      for (const r of cmdResults) {
-        const logLevel = r.success ? "INFO" : "ERROR";
-        addLog(
-          logLevel,
-          "task",
-          `[${token.name}] ${r.cmd}: ${r.success ? "OK" : r.error}`,
-          { taskId: task.id },
-        );
-        await logToDb(
-          task.id,
-          token.name,
-          r.cmd,
-          r.success ? "success" : "error",
-          r.success ? undefined : r.error,
-        );
+        // 动态任务：执行器自己决定发什么命令，过程日志直接进任务日志
+        try {
+          const res = await DYNAMIC_HANDLERS[TASK_DEFINITIONS[step.key].dynamic](
+            client,
+            {
+              taskId: task.id,
+              tokenName: token.name,
+              log: (text) =>
+                addLog("INFO", "task", `[${token.name}] ${text}`, {
+                  taskId: task.id,
+                }),
+            },
+          );
+          await logToDb(
+            task.id,
+            token.name,
+            step.key,
+            res && res.fail > 0 ? "error" : "success",
+            res?.summary,
+          );
+        } catch (err) {
+          addLog("ERROR", "task", `[${token.name}] ${step.name}失败: ${err.message}`, {
+            taskId: task.id,
+          });
+          await logToDb(task.id, token.name, step.key, "error", err.message);
+        }
+        await sleep(800);
       }
     } catch (err) {
       addLog("ERROR", "task", `执行失败 (${token.name}): ${err.message}`, {
@@ -510,9 +568,9 @@ async function init() {
   addLog(
     "INFO",
     "server",
-    supabase
+    USING_SUPABASE
       ? `Supabase: ${process.env.SUPABASE_URL}`
-      : "Supabase: 未配置（仅启用前端日志与本地接口）",
+      : "数据库: 未配置 Supabase，使用本地 JSON 存储（render-backend/data/）",
   );
   addLog("INFO", "server", `日志目录: ${LOG_DIR}`);
 
@@ -992,8 +1050,7 @@ app.use("/api", (req, res, next) =>
   REQUIRE_LOGIN ? requireUser(req, res, next) : next(),
 );
 
-// 未配置 Supabase 时（例如本地只想收前端日志），业务接口直接给出明确原因。
-// 不依赖数据库的接口（内存日志、任务定义、前端日志文件）放行。
+// 只有既没 Supabase 又没本地存储时才不可用；正常情况下两者必有其一。
 const NO_DB_ROUTES = ["/logs", "/task-definitions", "/pushing"];
 app.use("/api", (req, res, next) => {
   if (supabase) return next();
@@ -1127,9 +1184,6 @@ app.get("/api/logs/file", (req, res) => {
 });
 
 app.get("/api/logs/db", async (req, res) => {
-  if (!supabase) {
-    return res.status(503).json({ error: "未配置 Supabase，该接口不可用" });
-  }
   const limit = Math.min(Number.parseInt(req.query.limit) || 100, 500);
   const { data, error } = await supabase
     .from("task_logs")
@@ -1144,7 +1198,8 @@ app.get("/api/task-definitions", (req, res) => {
   const list = Object.entries(TASK_DEFINITIONS).map(([key, val]) => ({
     key,
     name: val.name,
-    commands: val.commands.map((c) => c.cmd),
+    // 动态任务的命令由执行器运行时决定，这里给出空列表供前端展示
+    commands: (val.commands || []).map((c) => c.cmd),
   }));
   res.json(list);
 });

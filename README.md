@@ -247,6 +247,32 @@ ADMIN_PASSWORD=你的密码
 在 Pages 的环境变量里配 `BACKEND_ORIGIN=https://你的后端地址` 后，`worker.js` 会把
 `/auth/*`、`/api/*`（三方代理前缀除外）、`/frontend-log`、`/health` 反代到后端，登录才真正可用。
 
+### 云端执行（把自动化搬到服务端 7×24 跑）
+
+浏览器里的自动化依赖页面内的 WebSocket，切后台 / 锁屏 / 手机被杀就断。想让任务一直跑，
+就把它搬到 `render-backend`：服务端拿 token 自己连游戏，你只负责配置和看日志。
+
+**数据存哪**：后端原先只认 Supabase。现在没配 `SUPABASE_URL` / `SUPABASE_KEY` 时自动切到
+本地 JSON 存储（`render-backend/lib/localStore.js`），数据落在
+`render-backend/data/{tokens,cron_tasks,task_logs}.json`，目录 700、文件 600，
+写入走"临时文件 + rename"防写坏。这个目录已在 `.gitignore` 里，账号不会进仓库。
+
+**怎么用**：登录后在顶部「更多」→「云端执行」（`/admin/cloud-tasks`）：
+
+1. 点「上传本地账号」，把「Token 管理」里的账号同步到服务端（只传一次）
+2. 选 cron 时间和要跑的任务（签到、爬塔、竞技……共 17 类），创建定时任务
+3. 定时任务由后端 cron 调度（时区固定 `Asia/Shanghai`），关掉浏览器照跑
+4. 「执行日志」看每次的结果，失败会写 `error` 和原因
+
+**接口鉴权**：`/api/*` 需要同时带 `x-user-token`（登录态）和 `x-api-key`（后端与前端共享的
+密钥）。前端只带登录态，`x-api-key` 由同源代理注入，三条部署路径都齐了：
+
+- `vite.config.js` 的 dev/preview proxy
+- 静态托管脚本（`xyzw_deploy_serve.mjs` 之类）
+- Docker：`docker/nginx.conf.template` 里的 `${API_KEY}` 在容器启动时由 envsubst 渲染，
+  值取自 compose 里 web 服务的 `env_file`（`.env.docker`）。所以用 Docker 只要
+  `.env.docker` 里写了 `API_KEY`，云端执行就能用，不用手改 nginx。
+
 ### 桌面版打包（Windows / macOS）
 
 桌面外壳位于独立的 `desktop/` 目录，不修改原版源码、路由或 Web 构建配置。

@@ -52,6 +52,7 @@ export const availableTasks = [
   { label: "批量申请俱乐部", value: "batchApplyLegion" },
   { label: "一键竞技场战斗3次", value: "batcharenafight" },
   { label: "赛事-一键预约赛事活动", value: "batchAppointPkRoom" },
+  { label: "赛事-一键逐鹿盐山竞猜", value: "batchApexGuess" },
   { label: "赛事-一键领取赛事每日奖励", value: "batchApexClaimTasks" },
   { label: "赛事-一键助威", value: "batchApexVote" },
   { label: "十殿-一键领取十殿奖励", value: "batchNightmareReward" },

@@ -25,6 +25,11 @@ ENV VITE_LOCAL_EXT=$VITE_LOCAL_EXT \
 RUN pnpm build
 
 FROM nginx:1.27-alpine
-COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+# nginx.conf.template 放进 templates 目录，容器启动时由 envsubst 渲染，
+# 把 API_KEY 注入成 /api/* 的 x-api-key（官方镜像的 20-envsubst-on-templates.sh 处理）
+COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
+# 兜底：即便运行时没传 API_KEY，也要保证 ${API_KEY} 被替换成空串而不是留在配置里
+ENV API_KEY=""
+
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80

@@ -273,6 +273,22 @@ export default defineConfig(async ({ mode }) => {
             "x-api-key": backendApiKey,
           },
         },
+        // 云端执行（服务端任务调度）：账号 / 定时任务 / 日志 / 任务定义
+        // 同样由代理注入 x-api-key，前端只带登录 token
+        ...Object.fromEntries(
+          ["/api/tokens", "/api/tasks", "/api/task-definitions", "/api/logs"].map(
+            (prefix) => [
+              prefix,
+              {
+                target: "http://127.0.0.1:3001",
+                changeOrigin: true,
+                headers: {
+                  "x-api-key": backendApiKey,
+                },
+              },
+            ],
+          ),
+        ),
         // 前端埋点日志：转发到本地 render-backend（默认 3001），由后端写入 logs/
         "/frontend-log": {
           target: "http://127.0.0.1:3001",

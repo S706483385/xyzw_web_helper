@@ -4007,6 +4007,16 @@ const taskGroupDefinitions = [
     ],
   },
   {
+    name: "event",
+    label: "赛事",
+    tasks: [
+      "batchAppointPkRoom",
+      "batchApexGuess",
+      "batchApexClaimTasks",
+      "batchApexVote",
+    ],
+  },
+  {
     name: "resource",
     label: "资源",
     tasks: [
@@ -4933,6 +4943,7 @@ function getScheduledTask(taskName) {
   const tasks = {
     startBatch,
     batchAppointPkRoom,
+    batchApexGuess,
     batchApexClaimTasks,
     batchApexVote,
     batchNightmareReward,

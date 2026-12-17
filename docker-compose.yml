@@ -26,6 +26,10 @@ services:
         VITE_LOCAL_EXT_SRC: ${VITE_LOCAL_EXT_SRC:-}
         VITE_LOCAL_OVERLAY_SRC: ${VITE_LOCAL_OVERLAY_SRC:-}
     image: xyzw-web-helper-web:latest
+    # 反代 /api/* 时要注入 x-api-key，所以 web 也要读到同一份 API_KEY
+    env_file:
+      - path: .env.docker
+        required: false
     ports:
       - "${WEB_PORT:-8080}:80"
     depends_on:

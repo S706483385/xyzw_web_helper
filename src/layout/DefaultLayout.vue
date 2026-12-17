@@ -355,6 +355,7 @@ const authStore = useAuthStore();
 const router = useRouter();
 /** 顶部「更多」下拉：收纳低频入口，保持主菜单精简 */
 const moreNavOptions = computed(() => [
+  { label: "云端执行", key: "/admin/cloud-tasks" },
   { label: "在线游戏（Cocos）", key: "/admin/game-cocos" },
   { label: "在线游戏（自建）", key: "/admin/game-custom" },
   { label: "蟠桃战场测试", key: "/admin/payload-test" },

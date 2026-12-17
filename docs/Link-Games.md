@@ -13,7 +13,7 @@
 - 开发与预览：Vite 内置中间件。更新配置后需要重启原有的 `pnpm run dev` 进程。
 - Cloudflare Pages：随现有 `worker.js` 部署。
 - EdgeOne Pages：由 `edge-functions/api/link-games/[[default]].js` 处理。
-- Docker：使用仓库的 `docker/nginx.conf`。
+- Docker：使用仓库的 `docker/nginx.conf.template`。
 - 其他静态托管：需要配置对应资源代理；仅上传静态文件不能处理游戏版本接口。页面会提示代理不可用。
 
 代理仅允许游戏版本接口和固定公共资源域名，账号 Token 通过同源消息传给对应的游戏窗口，不放入 iframe URL，也不发送给资源代理。

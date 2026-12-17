@@ -13,7 +13,7 @@ COPY render-backend/ ./render-backend/
 # env_file 提供的真实值会覆盖这些 ENV
 ENV SUPABASE_URL=https://placeholder.supabase.co     SUPABASE_KEY=placeholder-key     API_KEY=dev-placeholder-key
 ENV NODE_ENV=production
-# 与 docker/nginx.conf 的 upstream(api:3000) 对齐：server.js 默认 3001，
+# 与 docker/nginx.conf.template 的 upstream(api:3000) 对齐：server.js 默认 3001，
 # 不显式指定时容器实际监听 3001，nginx 打到 3000 会全部 502。
 ENV PORT=3000
 EXPOSE 3000
