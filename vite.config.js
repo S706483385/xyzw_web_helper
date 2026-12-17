@@ -237,7 +237,7 @@ export default defineConfig(async ({ mode }) => {
     },
   });
 
-  return {
+  const config = {
     plugins,
     resolve: {
       alias: {
@@ -363,4 +363,17 @@ export default defineConfig(async ({ mode }) => {
       },
     },
   };
+
+  /**
+   * vite preview 不继承 server.proxy，而 4173 上的构建产物同样要访问 /auth 与 /api。
+   * 没有这份代理，页面探测不到后端就会判定"无后端"，管理员身份为空，
+   * 主线推关这类仅管理员可见的入口会直接消失。
+   */
+  config.preview = {
+    port: 4173,
+    host: true,
+    proxy: config.server.proxy,
+  };
+
+  return config;
 });
