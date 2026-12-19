@@ -70,6 +70,31 @@ export function stopAllPushing() {
 }
 
 /**
+ * 暂停后台推关：批量日常（尤其定时任务）在跑时调用，把游戏会话让出来。
+ * @param {string} [reason] 暂停原因（写进推关日志）
+ * @param {number} [ttlMs] 兜底自动恢复时长
+ * @returns {Promise<{ok: boolean, paused: boolean, reason?: string}>}
+ */
+export function pausePushing(reason, ttlMs) {
+  return request("/pause", {
+    method: "POST",
+    body: JSON.stringify({ reason, ttlMs }),
+  });
+}
+
+/**
+ * 恢复后台推关：批量任务结束后调用。
+ * @param {string} [reason] 恢复原因
+ * @returns {Promise<{ok: boolean, paused: boolean}>}
+ */
+export function resumePushing(reason) {
+  return request("/resume", {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+/**
  * 增量拉日志。
  * @param {string} tokenId 账号 id
  * @param {number} after 上次拿到的最大 seq

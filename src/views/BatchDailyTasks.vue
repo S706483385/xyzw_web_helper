@@ -3280,6 +3280,7 @@ import { isSameGameValue } from "@/utils/gameValue.js";
 import { attachTokenBins, restoreTokenBins } from "@/utils/tokenBinBackup";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
+import { pausePushing, resumePushing } from "@/utils/pushingApi";
 
 // Initialize token store, message service, and task runner
 const tokenStore = useTokenStore();
@@ -3517,6 +3518,62 @@ const selectedTokens = ref([]);
 const tokenStatus = ref({}); // { tokenId: 'waiting' | 'running' | 'completed' | 'failed' }
 const isRunning = ref(false);
 const shouldStop = ref(false);
+
+// =====================
+// 与主线后台推关互斥
+// 批量日常（手动或定时任务）在跑时，让后台推关暂停并断开连接，
+// 把游戏会话让出来；批量任务结束后再恢复推关。
+// =====================
+const scheduledExecDepth = ref(0); // 定时任务整轮执行的嵌套计数（子任务之间 isRunning 会闪断）
+const pushingPausedByBatch = ref(false); // 当前是否是本页暂停了推关
+let pushingResumeTimer = null;
+
+const pausePushingForBatch = async (reason) => {
+  if (pushingPausedByBatch.value) return;
+  try {
+    await pausePushing(reason);
+    pushingPausedByBatch.value = true;
+  } catch (error) {
+    // 后端没起 / 没开推关时也会失败，静默处理，不影响批量任务
+    console.warn("暂停后台推关失败:", error?.message || error);
+  }
+};
+
+const resumePushingAfterBatch = async () => {
+  if (!pushingPausedByBatch.value) return;
+  pushingPausedByBatch.value = false;
+  try {
+    await resumePushing("批量任务结束");
+  } catch (error) {
+    console.warn("恢复后台推关失败:", error?.message || error);
+  }
+};
+
+// 批量任务忙不忙：正在跑任务，或整轮定时任务还没跑完
+const batchBusyForPushing = computed(
+  () => isRunning.value || scheduledExecDepth.value > 0,
+);
+
+watch(batchBusyForPushing, (busy) => {
+  if (busy) {
+    // 子任务之间可能短暂 isRunning=false，先取消待恢复
+    if (pushingResumeTimer) {
+      clearTimeout(pushingResumeTimer);
+      pushingResumeTimer = null;
+    }
+    pausePushingForBatch(
+      scheduledExecDepth.value > 0 ? "批量日常定时任务运行中" : "批量日常任务运行中",
+    );
+    return;
+  }
+  if (!pushingPausedByBatch.value) return;
+  // 延迟恢复：等任务真的结束、连接都关掉再让推关重新连
+  if (pushingResumeTimer) clearTimeout(pushingResumeTimer);
+  pushingResumeTimer = setTimeout(() => {
+    pushingResumeTimer = null;
+    if (!batchBusyForPushing.value) resumePushingAfterBatch();
+  }, 10000);
+});
 
 // =====================
 // Token分组管理状态
@@ -5117,6 +5174,7 @@ const verifyTaskDependencies = async (task) => {
 
 // Execute a scheduled task with dependency verification
 const executeScheduledTask = async (task) => {
+  scheduledExecDepth.value += 1;
   addLog({
     time: new Date().toLocaleTimeString(),
     message: `=== 开始执行定时任务: ${task.name} ===`,
@@ -5265,6 +5323,8 @@ const executeScheduledTask = async (task) => {
       `[${new Date().toISOString()}] Error executing scheduled task ${task.name}:`,
       error,
     );
+  } finally {
+    scheduledExecDepth.value = Math.max(0, scheduledExecDepth.value - 1);
   }
 };
 

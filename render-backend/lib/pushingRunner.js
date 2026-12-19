@@ -29,6 +29,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** 每个账号保留的日志条数 */
 const LOG_KEEP = 500;
 
+/**
+ * 批量任务暂停推关的默认兜底时长：前端正常会在批量任务结束后调 resume，
+ * 万一页面崩了/断网没发，超过这个时间自动恢复，不会一直停着。
+ */
+const DEFAULT_PAUSE_TTL_MS = 2 * 60 * 60 * 1000;
+
 /** 落盘时每个账号保留的日志条数（够还原上下文即可，别把文件写太大） */
 const PERSIST_LOG_KEEP = 100;
 
@@ -102,6 +108,11 @@ export class PushingRunner {
     this.dirty = false;
     /** 上次落盘时间 */
     this.lastSavedAt = 0;
+    /**
+     * 推关暂停闸门：批量日常（尤其定时任务）在跑时由前端调用 pause()，
+     * 循环到这里就挂起并断开连接，让出账号；resume() 后自动续推。
+     */
+    this.pauseState = { paused: false, reason: "", since: 0, until: 0 };
     // 定时合并写盘；unref 掉，别拖住进程退出
     this.flushTimer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
     this.flushTimer.unref?.();
@@ -396,9 +407,86 @@ export class PushingRunner {
     return { ok: true, count };
   }
 
+  /**
+   * 对外：暂停全部推关（批量日常定时任务在跑时由前端调用）。
+   * 会断开当前连接，把游戏会话让给批量任务；ttlMs 作为兜底，前端异常没发 resume 也能自动恢复。
+   */
+  pause({ reason = "批量日常任务运行中", ttlMs = DEFAULT_PAUSE_TTL_MS } = {}) {
+    const now = Date.now();
+    const first = !this.pauseState.paused;
+    this.pauseState.paused = true;
+    this.pauseState.reason = String(reason || "批量日常任务运行中");
+    if (first) this.pauseState.since = now;
+    this.pauseState.until =
+      now + Math.max(60_000, Number(ttlMs) || DEFAULT_PAUSE_TTL_MS);
+
+    if (first) {
+      for (const run of this.runs.values()) {
+        if (run.status !== "running" && run.status !== "connecting") continue;
+        this.#appendLog(
+          run,
+          `批量任务开始（${this.pauseState.reason}），推关暂停并断开连接，任务结束后自动恢复`,
+          "warning",
+        );
+        // 断开连接，避免和批量任务抢同一个游戏会话
+        this.#disconnect(run);
+      }
+      this.log("INFO", "pushing", `推关已暂停：${this.pauseState.reason}`);
+    }
+    return this.getPauseState();
+  }
+
+  /** 对外：恢复推关（批量任务结束后由前端调用） */
+  resume({ reason = "批量任务结束" } = {}) {
+    const state = this.getPauseState();
+    if (!state.paused) return state;
+    this.pauseState.paused = false;
+    this.pauseState.until = 0;
+    for (const run of this.runs.values()) {
+      if (run.status === "running" || run.status === "connecting") {
+        this.#appendLog(run, `批量任务结束（${reason}），继续推关`, "info");
+      }
+    }
+    this.log("INFO", "pushing", `推关已恢复：${reason}`);
+    return this.getPauseState();
+  }
+
+  /** 对外：当前暂停状态（超过 ttl 自动恢复，避免前端崩溃后一直停着） */
+  getPauseState() {
+    if (
+      this.pauseState.paused &&
+      this.pauseState.until &&
+      Date.now() > this.pauseState.until
+    ) {
+      const reason = this.pauseState.reason;
+      this.pauseState.paused = false;
+      this.pauseState.until = 0;
+      for (const run of this.runs.values()) {
+        if (run.status === "running" || run.status === "connecting") {
+          this.#appendLog(run, "批量任务暂停超时，自动恢复推关", "warning");
+        }
+      }
+      this.log("INFO", "pushing", `推关暂停超时自动恢复（原原因：${reason}）`);
+    }
+    return {
+      paused: this.pauseState.paused,
+      reason: this.pauseState.reason,
+      since: this.pauseState.since,
+      until: this.pauseState.until,
+    };
+  }
+
+  /** 主循环里挂起，直到暂停解除或该账号被停止 */
+  async #waitWhilePaused(run) {
+    if (!this.getPauseState().paused) return;
+    this.#appendLog(run, "推关已暂停，等待批量任务结束后自动恢复", "info");
+    while (!run.stopFlag && this.getPauseState().paused) {
+      await sleep(1000);
+    }
+  }
+
   /** 对外：状态列表（不含日志，避免响应过大） */
-  getStatus() {
-    const rows = [];
+  getStatus() {    const rows = [];
     for (const run of this.runs.values()) {
       rows.push({
         tokenId: run.tokenId,
@@ -559,6 +647,10 @@ export class PushingRunner {
       this.#appendLog(run, `当前关卡 ${run.level || "未知"}，开始推关`, "info");
 
       while (!run.stopFlag) {
+        // 批量日常在跑时挂起（暂停期间连接已断开，恢复后 #fightOnce 会自动重连）
+        await this.#waitWhilePaused(run);
+        if (run.stopFlag) break;
+
         const result = await this.#fightOnce(run);
         if (result.stopped) break;
 

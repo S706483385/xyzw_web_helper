@@ -1233,7 +1233,25 @@ app.post("/api/pushing/start", async (req, res) => {
 
 /** 推关状态：账户列表（运行中的排前面） */
 app.get("/api/pushing/status", (req, res) => {
-  res.json({ rows: pushingRunner.getStatus() });
+  res.json({ rows: pushingRunner.getStatus(), pause: pushingRunner.getPauseState() });
+});
+
+/**
+ * 暂停/恢复推关：批量日常（含定时任务）在跑时暂停推关，让出游戏会话。
+ * { reason, ttlMs } 可选；ttlMs 到点自动恢复。
+ */
+app.post("/api/pushing/pause", (req, res) => {
+  const { reason, ttlMs } = req.body || {};
+  const state = pushingRunner.pause({ reason, ttlMs });
+  addLog("INFO", "pushing", `收到暂停推关请求：${state.reason || "-"}`);
+  res.json({ ok: true, ...state });
+});
+
+app.post("/api/pushing/resume", (req, res) => {
+  const { reason } = req.body || {};
+  const state = pushingRunner.resume({ reason });
+  addLog("INFO", "pushing", `收到恢复推关请求：${reason || "-"}`);
+  res.json({ ok: true, ...state });
 });
 
 /** 停止推关：{ tokenId } 或 { all: true } */
