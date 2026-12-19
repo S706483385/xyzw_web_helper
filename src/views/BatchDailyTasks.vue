@@ -615,6 +615,27 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="batchOpenPurpleShards"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  开随机紫将碎片
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="batchOpenOrangeShards"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  开随机橙将碎片
+                </n-button>
+                <n-button
+                  size="small"
+                  @click="batchOpenRedShards"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  开随机红将碎片
+                </n-button>
+                <n-button
+                  size="small"
                   @click="openHelperModal('fish')"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -4022,6 +4043,9 @@ const taskGroupDefinitions = [
     tasks: [
       "batchOpenBox",
       "batchOpenBoxByPoints",
+      "batchOpenPurpleShards",
+      "batchOpenOrangeShards",
+      "batchOpenRedShards",
       "batchClaimBoxPointReward",
       "batchFish",
       "batchRecruit",
@@ -4959,6 +4983,9 @@ function getScheduledTask(taskName) {
     batchStudy,
     batchOpenBox,
     batchOpenBoxByPoints,
+    batchOpenPurpleShards,
+    batchOpenOrangeShards,
+    batchOpenRedShards,
     batchClaimBoxPointReward,
     batchFish,
     batchRecruit,
@@ -6414,6 +6441,9 @@ const tasksItem = createTasksItem(createTaskDeps());
 const {
   batchOpenBox,
   batchOpenBoxByPoints,
+  batchOpenPurpleShards,
+  batchOpenOrangeShards,
+  batchOpenRedShards,
   batchClaimBoxPointReward,
   batchFish,
   batchRecruit,

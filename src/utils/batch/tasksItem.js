@@ -1133,6 +1133,239 @@ export function createTasksItem(deps) {
   };
 
   /**
+   * 随机武将碎片：仓库里的「随机紫将/橙将/红将碎片」批量开启。
+   *
+   * item id 来自游戏 language.json 的 ItemConf_name_*：
+   *   3005 随机紫将碎片 / 3006 随机橙将碎片 / 3007 随机红将碎片
+   * 万能碎片（3400 紫 / 3302 橙 / 3201 红）不在这里，避免误开。
+   */
+  const RANDOM_SHARD_ITEMS = {
+    purple: { itemId: 3005, name: "随机紫将碎片" },
+    orange: { itemId: 3006, name: "随机橙将碎片" },
+    red: { itemId: 3007, name: "随机红将碎片" },
+  };
+
+  /**
+   * 开碎片命令在不同服务端版本里不一样（字段名 number / count / quantity / num，
+   * 命令 item_consume / item_openpack / item_useitem 都出现过），
+   * 所以按候选顺序先试 1 个、回读仓库数量校验，命中后记住本次会话用哪条。
+   *
+   * 2026-12-19 实机验证：随机武将碎片走 item_openpack {itemId, number}（单批上限 999）；
+   * item_consume 各字段均返回 200020，排在后面只作兜底。
+   */
+  const SHARD_OPEN_CANDIDATES = [
+    { cmd: "item_openpack", field: "number" },
+    { cmd: "item_consume", field: "number" },
+    { cmd: "item_consume", field: "count" },
+    { cmd: "item_consume", field: "num" },
+    { cmd: "item_consume", field: "quantity" },
+    { cmd: "item_openpack", field: "count" },
+    { cmd: "item_useitem", field: "number" },
+    { cmd: "item_useitem", field: "count" },
+  ];
+  const shardOpenerCache = { key: null };
+
+  const openRandomShards = async (rarity) => {
+    const shard = RANDOM_SHARD_ITEMS[rarity];
+    if (!shard || selectedTokens.value.length === 0) return;
+
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    const taskPromises = selectedTokens.value.map(async (tokenId) => {
+      if (shouldStop.value) return;
+
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+
+      try {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 开始开 ${shard.name}: ${token.name} ===`,
+          type: "info",
+        });
+
+        await ensureConnection(tokenId);
+
+        const roleInfoRes = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "role_getroleinfo",
+          {},
+          5000,
+        );
+        const role = roleInfoRes?.role || roleInfoRes?.data?.role || {};
+        const items = role.items || {};
+        let count = Number(items[shard.itemId]?.quantity || 0);
+
+        if (count <= 0) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 仓库里没有 ${shard.name}，跳过`,
+            type: "warning",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 仓库中 ${shard.name}: ${count} 个`,
+          type: "info",
+        });
+
+        // 每批 10 个；命令先用探测确定，失败时清缓存重探一次
+        const readCount = async () => {
+          const res = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "role_getroleinfo",
+            {},
+            5000,
+          );
+          const r = res?.role || res?.data?.role || {};
+          return Number(r.items?.[shard.itemId]?.quantity || 0);
+        };
+
+        const sendOpen = (candidate, number) =>
+          tokenStore.sendMessageWithPromise(
+            tokenId,
+            candidate.cmd,
+            { itemId: shard.itemId, [candidate.field]: number },
+            8000,
+          );
+
+        const probeOpener = async () => {
+          for (const candidate of SHARD_OPEN_CANDIDATES) {
+            let errorText = "";
+            try {
+              await sendOpen(candidate, 1);
+            } catch (error) {
+              errorText = error.message;
+            }
+            await new Promise((r) => setTimeout(r, 300));
+            const after = await readCount();
+            if (after < count) {
+              shardOpenerCache.key = `${candidate.cmd}.${candidate.field}`;
+              count = after;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 已确定开碎片命令: ${candidate.cmd}(${candidate.field})`,
+                type: "success",
+              });
+              return candidate;
+            }
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 试探 ${candidate.cmd}(${candidate.field}) 无效: ${errorText || "数量未变化"}`,
+              type: "warning",
+            });
+          }
+          return null;
+        };
+
+        let opener = SHARD_OPEN_CANDIDATES.find(
+          (c) => `${c.cmd}.${c.field}` === shardOpenerCache.key,
+        );
+        if (!opener) opener = await probeOpener();
+        if (!opener) {
+          throw new Error("没有找到可用的开碎片命令（已逐个试探全部候选）");
+        }
+
+        let total = count;
+        let remaining = count;
+        let triedFallback = false;
+        // 游戏里单次开启上限 999，先用 999 一批，失败就逐级降级到 100 / 10
+        const BATCH_STEPS = [999, 100, 10];
+        let batchIndex = 0;
+        while (remaining > 0 && !shouldStop.value) {
+          const batchSize = BATCH_STEPS[batchIndex];
+          const number = Math.min(batchSize, remaining);
+          try {
+            await sendOpen(opener, number);
+          } catch (error) {
+            if (!triedFallback) {
+              triedFallback = true;
+              shardOpenerCache.key = null;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} ${opener.cmd}(${opener.field}) 失败(${error.message})，重新探测命令`,
+                type: "warning",
+              });
+              count = await readCount();
+              remaining = count;
+              total = count;
+              opener = await probeOpener();
+              if (!opener) throw error;
+              continue;
+            }
+            if (batchIndex < BATCH_STEPS.length - 1) {
+              batchIndex += 1;
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 单批 ${number} 个失败(${error.message})，降级为每批 ${BATCH_STEPS[batchIndex]} 个`,
+                type: "warning",
+              });
+              continue;
+            }
+            throw error;
+          }
+          remaining -= number;
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} ${shard.name} 开启进度: ${total - remaining}/${total}`,
+            type: "info",
+          });
+          await new Promise((r) => setTimeout(r, delayConfig.action));
+        }
+
+        const leftover = await readCount();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} ${shard.name} 实际开启 ${Math.max(0, total - leftover)} 个，仓库剩余 ${leftover} 个`,
+          type: "info",
+        });
+
+        tokenStatus.value[tokenId] = "completed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== ${token.name} 开 ${shard.name} 完成 ===`,
+          type: "success",
+        });
+
+      } catch (error) {
+        console.error(error);
+        tokenStatus.value[tokenId] = "failed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `开 ${shard.name} 失败: ${error.message}`,
+          type: "error",
+        });
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+          type: "info",
+        });
+      }
+    });
+
+    await Promise.all(taskPromises);
+
+    isRunning.value = false;
+    currentRunningTokenId.value = null;
+    message.success(`批量开${shard.name}结束`);
+  };
+
+  const batchOpenPurpleShards = () => openRandomShards("purple");
+  const batchOpenOrangeShards = () => openRandomShards("orange");
+  const batchOpenRedShards = () => openRandomShards("red");
+
+  /**
    * 批量钓鱼
    */
   const batchFish = async (isScheduledTask = false) => {
@@ -1542,21 +1775,17 @@ export function createTasksItem(deps) {
         }
 
         const boxToOpen = {};
-        let remainingPoints = targetPoints;
+        let plannedPoints = 0;
 
-        const woodenAvailable = boxInventory[2001] - 200;
+        // 开箱优先级：木质宝箱(保留 200 个) → 青铜宝箱 → 黄金宝箱 → 铂金宝箱
+        // 1) 木质宝箱：只动用超出保留量(200)的部分
+        const woodenAvailable = Math.max(0, boxInventory[2001] - 200);
         if (woodenAvailable >= 10) {
-          const woodenPoints = woodenAvailable * 1;
-          const pointsNeeded = Math.min(woodenPoints, remainingPoints);
-          let woodenToOpen = Math.min(pointsNeeded, woodenAvailable);
-          woodenToOpen = Math.floor(woodenToOpen / 10) * 10;
-          if (woodenToOpen === 0 && woodenAvailable >= 10 && pointsNeeded > 0) {
-            woodenToOpen = 10;
-          }
-
+          const woodenToOpen =
+            Math.floor(Math.min(woodenAvailable, targetPoints) / 10) * 10;
           if (woodenToOpen >= 10) {
             boxToOpen[2001] = woodenToOpen;
-            remainingPoints -= woodenToOpen * 1;
+            plannedPoints += woodenToOpen;
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `${token.name} 计划开 木质宝箱: ${woodenToOpen} 个 (积分: ${woodenToOpen})`,
@@ -1565,55 +1794,93 @@ export function createTasksItem(deps) {
           }
         }
 
+        let remainingPoints = targetPoints - plannedPoints;
+
+        // 2) 青铜 → 黄金 → 铂金：先保证总积分够目标(溢出越小越好)，
+        //    溢出相同时优先少用高等级箱子 —— 青铜能凑够就不动黄金，更不动铂金。
         if (remainingPoints > 0) {
-          const bronzeAvailable = Math.floor(boxInventory[2002] / 10) * 10;
-          const goldAvailable = Math.floor(boxInventory[2003] / 10) * 10;
-          const platinumAvailable = Math.floor(boxInventory[2004] / 10) * 10;
-          const woodenTotal = Math.floor(boxInventory[2001] / 10) * 10;
+          // 箱子库存按“个”计；开箱接口支持任意个数(内部再按 10 个一批)
+          const bronzeAvailable = boxInventory[2002] || 0;
+          const goldAvailable = boxInventory[2003] || 0;
+          const platinumAvailable = boxInventory[2004] || 0;
+          const woodenLeft = Math.max(
+            0,
+            boxInventory[2001] - 200 - (boxToOpen[2001] || 0),
+          );
+
+          // 允许最多 50 分的溢出，既不会为了凑整少开，也能把枚举量限制住
+          const pointLimit = remainingPoints + 50;
+          const bronzeMax = Math.min(
+            bronzeAvailable,
+            Math.ceil(pointLimit / 10),
+          );
+          const goldMax = Math.min(goldAvailable, Math.ceil(pointLimit / 20));
+          const platinumMax = Math.min(
+            platinumAvailable,
+            Math.ceil(pointLimit / 50),
+          );
 
           let bestResult = null;
-          let minWaste = Infinity;
+          let bestWaste = Infinity;
+          let bestPlatinum = Infinity;
+          let bestGold = Infinity;
 
-          for (let bronze = 0; bronze <= bronzeAvailable; bronze += 10) {
+          const isBestFound = () =>
+            bestWaste === 0 && bestPlatinum === 0 && bestGold === 0;
+
+          for (let bronze = 0; bronze <= bronzeMax; bronze++) {
             const bronzePoints = bronze * 10;
-            if (bronzePoints > remainingPoints) break;
+            if (bronzePoints > pointLimit) break;
 
-            for (let gold = 0; gold <= goldAvailable; gold += 10) {
+            for (let gold = 0; gold <= goldMax; gold++) {
               const goldPoints = gold * 20;
-              if (bronzePoints + goldPoints > remainingPoints) break;
+              if (bronzePoints + goldPoints > pointLimit) break;
 
               const afterBronzeGold =
                 remainingPoints - bronzePoints - goldPoints;
 
               for (
                 let platinum = 0;
-                platinum <= platinumAvailable;
-                platinum += 10
+                platinum <= platinumMax;
+                platinum++
               ) {
                 const platinumPoints = platinum * 50;
-                if (platinumPoints > afterBronzeGold) break;
+                if (bronzePoints + goldPoints + platinumPoints > pointLimit) {
+                  break;
+                }
 
                 const afterPlatinum = afterBronzeGold - platinumPoints;
 
                 let wooden = 0;
                 if (afterPlatinum > 0) {
                   wooden = Math.ceil(afterPlatinum / 10) * 10;
-                  if (wooden > woodenTotal || wooden > 100) continue;
+                  if (wooden > woodenLeft) continue;
                 }
 
                 const totalPoints =
                   bronzePoints + goldPoints + platinumPoints + wooden;
-                const waste = totalPoints - targetPoints;
+                const waste = plannedPoints + totalPoints - targetPoints;
+                if (waste < 0) continue;
 
-                if (waste >= 0 && waste < minWaste) {
-                  minWaste = waste;
+                const better =
+                  waste < bestWaste ||
+                  (waste === bestWaste && platinum < bestPlatinum) ||
+                  (waste === bestWaste &&
+                    platinum === bestPlatinum &&
+                    gold < bestGold);
+
+                if (better) {
+                  bestWaste = waste;
+                  bestPlatinum = platinum;
+                  bestGold = gold;
                   bestResult = { bronze, gold, platinum, wooden, totalPoints };
-                  if (waste === 0) break;
                 }
+
+                if (isBestFound()) break;
               }
-              if (minWaste === 0) break;
+              if (isBestFound()) break;
             }
-            if (minWaste === 0) break;
+            if (isBestFound()) break;
           }
 
           if (bestResult) {
@@ -1651,6 +1918,14 @@ export function createTasksItem(deps) {
             }
             remainingPoints = 0;
           }
+        }
+
+        if (remainingPoints > 0) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 现有宝箱无法凑满目标积分，还有 ${remainingPoints} 分未安排`,
+            type: "error",
+          });
         }
 
         for (const box of boxPriority) {
@@ -1734,6 +2009,9 @@ export function createTasksItem(deps) {
   return {
     batchOpenBox,
     batchOpenBoxByPoints,
+    batchOpenPurpleShards,
+    batchOpenOrangeShards,
+    batchOpenRedShards,
     batchClaimBoxPointReward,
     batchFish,
     batchRecruit,
