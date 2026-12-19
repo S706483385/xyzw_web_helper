@@ -615,6 +615,13 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="batchClaimMail"
+                  :disabled="isRunning || selectedTokens.length === 0"
+                >
+                  领取邮件
+                </n-button>
+                <n-button
+                  size="small"
                   @click="batchOpenPurpleShards"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -4047,6 +4054,7 @@ const taskGroupDefinitions = [
       "batchOpenOrangeShards",
       "batchOpenRedShards",
       "batchClaimBoxPointReward",
+      "batchClaimMail",
       "batchFish",
       "batchRecruit",
       "batchRedeemCodes",
@@ -4987,6 +4995,7 @@ function getScheduledTask(taskName) {
     batchOpenOrangeShards,
     batchOpenRedShards,
     batchClaimBoxPointReward,
+    batchClaimMail,
     batchFish,
     batchRecruit,
     batchRedeemCodes,
@@ -6445,6 +6454,7 @@ const {
   batchOpenOrangeShards,
   batchOpenRedShards,
   batchClaimBoxPointReward,
+  batchClaimMail,
   batchFish,
   batchRecruit,
   batchRedeemCodes,

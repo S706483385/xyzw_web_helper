@@ -633,6 +633,136 @@ export function createTasksItem(deps) {
   };
 
   /**
+   * 领取邮件
+   *
+   * 游戏邮箱分了页签（0 系统 / 4 活动 / 5 其他），逐个页签调 mail_claimallattachment。
+   * 某个页签没有可领附件时服务端会报错，所以按页签容错：只要有一个页签成功就算完成，
+   * 全部失败才算这个号失败。
+   */
+  const MAIL_CATEGORIES = [
+    { id: 0, name: "系统邮件" },
+    { id: 4, name: "活动邮件" },
+    { id: 5, name: "其他邮件" },
+  ];
+
+  const batchClaimMail = async () => {
+    if (selectedTokens.value.length === 0) return;
+
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    const taskPromises = selectedTokens.value.map(async (tokenId) => {
+      if (shouldStop.value) return;
+
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+
+      try {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 开始领取邮件: ${token.name} ===`,
+          type: "info",
+        });
+
+        await ensureConnection(tokenId);
+
+        // 先看邮箱里有多少封（拿不到也不影响领取）
+        try {
+          const listRes = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "mail_getlist",
+            {},
+            5000,
+          );
+          const list =
+            listRes?.mail || listRes?.mails || listRes?.data?.mail || null;
+          if (Array.isArray(list)) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 邮箱中共 ${list.length} 封邮件`,
+              type: "info",
+            });
+          }
+        } catch (error) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 读取邮件列表失败(${error.message})，继续尝试领取`,
+            type: "warning",
+          });
+        }
+
+        const claimed = [];
+        const failed = [];
+        for (const category of MAIL_CATEGORIES) {
+          if (shouldStop.value) break;
+          try {
+            await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "mail_claimallattachment",
+              { category: category.id },
+              8000,
+            );
+            claimed.push(category.name);
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} ${category.name} 一键领取成功`,
+              type: "success",
+            });
+          } catch (error) {
+            failed.push(`${category.name}(${error.message})`);
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} ${category.name} 没有可领附件或领取失败: ${error.message}`,
+              type: "warning",
+            });
+          }
+          await new Promise((r) => setTimeout(r, delayConfig.action));
+        }
+
+        if (claimed.length === 0) {
+          throw new Error(
+            `所有邮件页签都领取失败: ${failed.join("；") || "未知原因"}`,
+          );
+        }
+
+        await tokenStore.sendMessage(tokenId, "role_getroleinfo");
+        tokenStatus.value[tokenId] = "completed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== ${token.name} 领取邮件完成（成功页签: ${claimed.join("、")}）===`,
+          type: "success",
+        });
+      } catch (error) {
+        console.error(error);
+        tokenStatus.value[tokenId] = "failed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `领取邮件失败: ${error.message}`,
+          type: "error",
+        });
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot();
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+          type: "info",
+        });
+      }
+    });
+
+    await Promise.all(taskPromises);
+
+    isRunning.value = false;
+    currentRunningTokenId.value = null;
+    message.success("批量领取邮件结束");
+  };
+
+  /**
    * 批量领取蟠桃园任务
    */
   const batchClaimPeachTasks = async () => {
@@ -2013,6 +2143,7 @@ export function createTasksItem(deps) {
     batchOpenOrangeShards,
     batchOpenRedShards,
     batchClaimBoxPointReward,
+    batchClaimMail,
     batchFish,
     batchRecruit,
     batchHeroUpgrade,

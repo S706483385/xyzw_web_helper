@@ -44,6 +44,7 @@ export const availableTasks = [
   { label: "开随机橙将碎片", value: "batchOpenOrangeShards" },
   { label: "开随机红将碎片", value: "batchOpenRedShards" },
   { label: "领取宝箱积分", value: "batchClaimBoxPointReward" },
+  { label: "领取邮件", value: "batchClaimMail" },
   { label: "批量钓鱼", value: "batchFish" },
   { label: "批量招募", value: "batchRecruit" },
   { label: "一键使用兑换码", value: "batchRedeemCodes" },
