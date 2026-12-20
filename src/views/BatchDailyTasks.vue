@@ -475,6 +475,17 @@
                 </n-button>
                 <n-button
                   size="small"
+                  @click="batchDreamPush"
+                  :disabled="
+                    isRunning ||
+                    selectedTokens.length === 0 ||
+                    !ismengjingActivityOpen
+                  "
+                >
+                  一键梦境自动推关
+                </n-button>
+                <n-button
+                  size="small"
                   @click="skinChallenge"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
@@ -4080,6 +4091,7 @@ const taskGroupDefinitions = [
     tasks: [
       "climbTower",
       "batchmengjing",
+      "batchDreamPush",
       "skinChallenge",
       "batchClaimPeachTasks",
       "batchBuyDreamItems",
@@ -5062,6 +5074,7 @@ function getScheduledTask(taskName) {
     batchRecruit,
     batchRedeemCodes,
     batchmengjing,
+    batchDreamPush,
     batchclubsign,
     batchCampChallenge,
     batchCampChallengePet,
@@ -5237,7 +5250,7 @@ const executeScheduledTask = async (task) => {
 
 
       if (
-        ["batchmengjing", "batchBuyDreamItems"].includes(taskName) &&
+        ["batchmengjing", "batchDreamPush", "batchBuyDreamItems"].includes(taskName) &&
         !ismengjingActivityOpen.value
       ) {
         addLog({
@@ -6543,7 +6556,7 @@ const {
 } = tasksItem;
 
 const tasksDungeon = createTasksDungeon(createTaskDeps());
-const { batchmengjing, batchBuyDreamItems } =
+const { batchmengjing, batchDreamPush, batchBuyDreamItems } =
   tasksDungeon;
 
 const tasksArena = createTasksArena(createTaskDeps());

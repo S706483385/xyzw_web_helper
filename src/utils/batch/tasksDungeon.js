@@ -2,7 +2,7 @@ import { isDungeonOpen, merchantConfig } from "@/utils/dreamConstants";
 
 /**
  * 梦境类任务
- * 包含: batchmengjing, batchBuyDreamItems
+ * 包含: batchmengjing, batchDreamPush, batchBuyDreamItems
  */
 
 /**
@@ -102,6 +102,194 @@ export function createTasksDungeon(deps) {
     isRunning.value = false;
     currentRunningTokenId.value = null;
     message.success("批量梦境结束");
+  };
+
+  /**
+   * 一键梦境自动推关
+   * 咸王梦境里每场战斗对应一层，fight_startdungeon 可以连续推进，
+   * 直到英雄阵亡 / 当日次数用完（2600050 / 2600080）为止。
+   */
+  const batchDreamPush = async () => {
+    if (selectedTokens.value.length === 0) return;
+
+    if (!isDungeonOpen()) {
+      message.warning("当前不是梦境开放时间（周日/周一/周三/周四）");
+      return;
+    }
+
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    // 单账号最多推进多少场，防止异常死循环
+    const MAX_BATTLES = 500;
+    const DEFAULT_HERO_ID = 107; // 默认用吕布，和日常任务的梦境阵容一致
+
+    const taskPromises = selectedTokens.value.map(async (tokenId) => {
+      if (shouldStop.value) return;
+
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+
+      const pickHeroId = (dungeon) => {
+        if (Number(dungeon?.activeHeroId) > 0) return Number(dungeon.activeHeroId);
+        const team = dungeon?.battleTeam || {};
+        for (const key of Object.keys(team)) {
+          const heroId = Number(team[key]?.heroId || 0);
+          if (heroId > 0) return heroId;
+        }
+        return 0;
+      };
+
+      try {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 开始梦境自动推关: ${token.name} ===`,
+          type: "info",
+        });
+
+        await ensureConnection(tokenId);
+        if (shouldStop.value) return;
+
+        const roleRes = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "role_getroleinfo",
+          {},
+          8000,
+        );
+        let dungeon = roleRes?.role?.dungeon;
+        if (!dungeon) throw new Error("无法获取梦境数据");
+
+        let heroId = pickHeroId(dungeon);
+        if (!heroId) {
+          // 还没选将：按 5 个位置的标准阵容提交（空位补 0）
+          try {
+            await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "dungeon_selecthero",
+              { battleTeam: { 0: DEFAULT_HERO_ID, 1: 0, 2: 0, 3: 0, 4: 0 } },
+              8000,
+            );
+          } catch (err) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 梦境选将返回: ${err.message}`,
+              type: "warning",
+            });
+          }
+          const again = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "role_getroleinfo",
+            {},
+            8000,
+          );
+          dungeon = again?.role?.dungeon || dungeon;
+          heroId = pickHeroId(dungeon) || DEFAULT_HERO_ID;
+        }
+
+        const startId = Number(dungeon.id) || 0;
+        const startMaxId = Number(dungeon.maxId) || 0;
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 当前梦境进度: 第${startId}层，历史最高 ${startMaxId} 层，出战英雄 ${heroId}`,
+          type: "info",
+        });
+
+        let battles = 0;
+        let wins = 0;
+        let losses = 0;
+        let stopReason = "";
+
+        while (!shouldStop.value && battles < MAX_BATTLES) {
+          // 英雄血量归零就没必要再打了
+          const currentHp = Number(
+            dungeon?.battleTeam?.["0"]?.hp ?? dungeon?.battleTeam?.[0]?.hp ?? 1,
+          );
+          if (currentHp <= 0) {
+            stopReason = "出战英雄血量已耗尽";
+            break;
+          }
+
+          try {
+            const res = await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "fight_startdungeon",
+              { heroId },
+              15000,
+            );
+            battles++;
+            if (res?.isWin) wins++;
+            else losses++;
+
+            dungeon = res?.dungeon || res?.role?.dungeon || dungeon;
+
+            if (battles % 10 === 0) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 梦境推进中: 第${dungeon?.id ?? "-"}层（胜 ${wins} / 负 ${losses}）`,
+                type: "info",
+              });
+            }
+
+            if (!res?.isWin) {
+              stopReason = "本场战斗失败，英雄阵亡";
+              break;
+            }
+          } catch (err) {
+            const msg = err?.message || "";
+            if (/2600050|2600080/.test(msg)) {
+              stopReason = "今日次数或英雄耐久已用完";
+            } else if (/400080/.test(msg)) {
+              stopReason = "战斗条件不满足（可能未在开放时间或阵容异常）";
+            } else {
+              stopReason = `战斗异常: ${msg}`;
+            }
+            break;
+          }
+
+          await new Promise((r) =>
+            setTimeout(r, Math.max(300, delayConfig.battle || 0)),
+          );
+        }
+
+        if (battles >= MAX_BATTLES) stopReason = `达到单账号上限 ${MAX_BATTLES} 场`;
+
+        const endId = Number(dungeon?.id) || 0;
+        const endMaxId = Number(dungeon?.maxId) || 0;
+
+        tokenStatus.value[tokenId] = "completed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 梦境自动推关结束: 共 ${battles} 场（胜${wins}/负${losses}），推进到第${endId}层，历史最高 ${endMaxId} 层${stopReason ? `，停止原因：${stopReason}` : ""}`,
+          type: wins > 0 ? "success" : "warning",
+        });
+      } catch (error) {
+        console.error(error);
+        tokenStatus.value[tokenId] = "failed";
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 梦境自动推关失败: ${error.message || "未知错误"}`,
+          type: "error",
+        });
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot(tokenId);
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+          type: "info",
+        });
+      }
+    });
+
+    await Promise.all(taskPromises);
+
+    isRunning.value = false;
+    currentRunningTokenId.value = null;
+    message.success("批量梦境自动推关结束");
   };
 
   /**
@@ -269,6 +457,7 @@ export function createTasksDungeon(deps) {
 
   return {
     batchmengjing,
+    batchDreamPush,
     batchBuyDreamItems,
   };
 }

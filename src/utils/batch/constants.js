@@ -49,6 +49,7 @@ export const availableTasks = [
   { label: "批量招募", value: "batchRecruit" },
   { label: "一键使用兑换码", value: "batchRedeemCodes" },
   { label: "一键梦境", value: "batchmengjing" },
+  { label: "一键梦境自动推关", value: "batchDreamPush" },
   { label: "一键俱乐部签到", value: "batchclubsign" },
   { label: "营地挑战", value: "batchCampChallenge" },
   { label: "营地挑战宠物", value: "batchCampChallengePet" },
