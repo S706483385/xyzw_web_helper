@@ -172,7 +172,7 @@ export function createTasksStarChallenge(deps) {
           try {
             tokenStore.closeWebSocketConnection(tokenId);
           } finally {
-            releaseConnectionSlot();
+            releaseConnectionSlot(tokenId);
           }
         }
         addLog({

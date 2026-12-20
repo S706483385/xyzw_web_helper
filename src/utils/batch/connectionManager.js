@@ -1,9 +1,51 @@
 /**
  * WebSocket连接管理器
  */
+import { isGameTokenRunning } from "@/utils/gameReservations";
 
-// 全局连接队列控制 - 限制并发连接数
-export const connectionQueue = { active: 0 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 全局连接槽位。
+ *
+ * 用 Set 记录「谁占着槽位」，而不是只维护一个数字：
+ * 以前「已连接就直接跳过占槽、任务结束又无脑减一」，会让计数越减越小（漂到 0），
+ * 并发上限彻底失效，定时任务一口气连十几个号，被游戏服务端踢线 → 表现为连接超时、重试也超时。
+ * 现在同一个 token 重复占用/重复释放都是幂等的。
+ */
+export const connectionQueue = { active: 0, tokens: new Set() };
+
+/**
+ * 申请一个连接槽位（同一个 token 重复申请不会重复计数）。
+ * @param {string} tokenId 账号 id
+ * @param {number} maxActive 并发上限
+ * @param {() => boolean} [isStopped] 停止判定，返回 true 时放弃等待
+ * @returns {Promise<boolean>} 是否拿到槽位
+ */
+export const waitForConnectionSlot = async (tokenId, maxActive, isStopped) => {
+  if (tokenId && connectionQueue.tokens.has(tokenId)) return true;
+  while (connectionQueue.active >= maxActive) {
+    if (isStopped?.()) return false;
+    await sleep(1000);
+  }
+  connectionQueue.active++;
+  if (tokenId) connectionQueue.tokens.add(tokenId);
+  return true;
+};
+
+/**
+ * 释放连接槽位（没占用过就什么都不做，避免计数漂移）。
+ * @param {string} [tokenId] 账号 id
+ */
+export const releaseConnectionSlot = (tokenId) => {
+  if (tokenId) {
+    if (!connectionQueue.tokens.has(tokenId)) return;
+    connectionQueue.tokens.delete(tokenId);
+  }
+  if (connectionQueue.active > 0) {
+    connectionQueue.active--;
+  }
+};
 
 /**
  * 创建连接管理器
@@ -17,21 +59,13 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
   /**
    * 等待连接槽位
    */
-  const waitForConnectionSlot = async () => {
-    while (connectionQueue.active >= batchSettings.maxActive) {
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    connectionQueue.active++;
-  };
+  const waitSlot = async (tokenId) =>
+    waitForConnectionSlot(tokenId, batchSettings.maxActive);
 
   /**
    * 释放连接槽位
    */
-  const releaseConnectionSlot = () => {
-    if (connectionQueue.active > 0) {
-      connectionQueue.active--;
-    }
-  };
+  const releaseSlot = (tokenId) => releaseConnectionSlot(tokenId);
 
   /**
    * 等待连接建立
@@ -63,13 +97,18 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
       throw new Error(`Token not found: ${tokenId}`);
     }
 
+    // 该角色正被「游戏窗口」占用时直接给明确原因，不要傻等超时
+    if (isGameTokenRunning(tokenId)) {
+      throw new Error("该角色正在游戏窗口中运行，请先关闭游戏窗口再跑批量任务");
+    }
+
+    // 每次 ensureConnection 都占一个槽位（已连接也算），保证调用方的 release 总能对上
+    await waitSlot(tokenId);
+
     const status = tokenStore.getWebSocketStatus(tokenId);
     let connected = status === "connected";
 
     if (!connected) {
-      // 等待连接槽位，限制并发连接数
-      await waitForConnectionSlot();
-
       addLog({
         time: new Date().toLocaleTimeString(),
         message: `正在连接... (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
@@ -111,8 +150,12 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
 
       if (!connected) {
         // 连接失败，释放槽位
-        releaseConnectionSlot();
-        throw new Error("连接失败 (重试后仍超时)");
+        releaseSlot(tokenId);
+        throw new Error(
+          isGameTokenRunning(tokenId)
+            ? "连接失败：该角色被游戏窗口占用"
+            : "连接失败 (重试后仍超时)",
+        );
       }
     }
 
@@ -156,7 +199,7 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
    */
   const closeConnection = (tokenId, tokenName) => {
     tokenStore.closeWebSocketConnection(tokenId);
-    releaseConnectionSlot();
+    releaseSlot(tokenId);
     addLog({
       time: new Date().toLocaleTimeString(),
       message: `${tokenName} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
@@ -166,8 +209,8 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
 
   return {
     connectionQueue,
-    waitForConnectionSlot,
-    releaseConnectionSlot,
+    waitForConnectionSlot: waitSlot,
+    releaseConnectionSlot: releaseSlot,
     waitForConnection,
     ensureConnection,
     closeConnection,
@@ -254,7 +297,7 @@ export const calculateMonthProgress = () => {
 /**
  * 竞技场目标ID选择
  * @param {object} targets - 目标列表
- * @returns {number|null} - 目标ID
+ * @returns {string|null} - 目标ID
  */
 export const pickArenaTargetId = (targets) => {
   const candidate =

@@ -370,7 +370,7 @@ export function createTasksActivity(deps) {
           try {
             tokenStore.closeWebSocketConnection(tokenId);
           } finally {
-            releaseConnectionSlot();
+            releaseConnectionSlot(tokenId);
           }
         }
         addLog({

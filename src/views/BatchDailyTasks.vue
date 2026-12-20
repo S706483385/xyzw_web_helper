@@ -3241,6 +3241,8 @@ import {
   calculateMonthProgress,
   calculateNextExecutionTime,
   calculateNextRuns,
+  // 连接槽位（全局共享，按 token 记账）
+  connectionQueue,
   createTasksActivity,
   createTasksApex,
   createTasksArena,
@@ -3265,8 +3267,11 @@ import {
   isTodayAvailable,
   matchesCronExpression,
   pickArenaTargetId,
+  releaseConnectionSlot,
   validateCronExpression,
+  waitForConnectionSlot,
 } from "@/utils/batch";
+import { isGameTokenRunning } from "@/utils/gameReservations";
 import {
   blackMarketItemCatalog,
   createBlackMarketPurchaseEntry,
@@ -4931,9 +4936,9 @@ const startScheduler = () => {
               taskExecutionKey,
             );
 
-            // Execute the task
+            // Execute the task（串行排队，避免多轮任务抢同一批账号）
             lastTaskExecution = Date.now();
-            executeScheduledTask(task);
+            enqueueScheduledTask(task);
           } else {
             // Only log once per minute to avoid spamming logs
             // But since we check every 10s, this might log multiple times if we don't track logged state
@@ -5326,6 +5331,22 @@ const executeScheduledTask = async (task) => {
   } finally {
     scheduledExecDepth.value = Math.max(0, scheduledExecDepth.value - 1);
   }
+};
+
+// 定时任务串行队列：多个任务在同一时刻到点时排队跑，
+// 避免几轮定时任务同时连接同一批账号（互相踢线 → 连接超时、重试也超时）
+let scheduledRunChain = Promise.resolve();
+const enqueueScheduledTask = (task) => {
+  if (scheduledExecDepth.value > 0) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `定时任务 ${task.name} 排队等待：上一个定时任务还在执行`,
+      type: "warning",
+    });
+  }
+  const queued = scheduledRunChain.then(() => executeScheduledTask(task));
+  scheduledRunChain = queued.catch(() => {});
+  return queued;
 };
 
 // 注: boxTypeOptions, fishTypeOptions 已从 @/utils/batch 导入
@@ -6303,28 +6324,6 @@ const waitForConnection = async (
   return false;
 };
 
-// 全局连接队列控制 - 限制并发连接数
-const connectionQueue = { active: 0 };
-
-const waitForConnectionSlot = async () => {
-  while (connectionQueue.active >= batchSettings.maxActive) {
-    if (shouldStop.value) break;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  if (shouldStop.value) {
-    const error = new Error("批量任务已停止，取消等待连接槽位");
-    error.interrupted = true;
-    throw error;
-  }
-  connectionQueue.active++;
-};
-
-const releaseConnectionSlot = () => {
-  if (connectionQueue.active > 0) {
-    connectionQueue.active--;
-  }
-};
-
 /**
  * Establish a connection and report whether this caller owns a queue slot.
  * @param {string} tokenId Account identity.
@@ -6342,14 +6341,28 @@ const ensureConnection = async (
     throw new Error(`Token not found: ${tokenId}`);
   }
 
+  // 该角色正被「游戏窗口」占用时直接给明确原因，不要傻等超时
+  if (isGameTokenRunning(tokenId)) {
+    throw new Error("该角色正在游戏窗口中运行，请先关闭游戏窗口再跑批量任务");
+  }
+
+  // 每次 ensureConnection 都占一个槽位（已连接也算），保证调用方的 release 总能对上
+  const gotSlot = await waitForConnectionSlot(
+    tokenId,
+    batchSettings.maxActive,
+    () => shouldStop.value,
+  );
+  if (!gotSlot) {
+    const error = new Error("批量任务已停止，取消等待连接槽位");
+    error.interrupted = true;
+    throw error;
+  }
+  onSlotChange?.(true);
+
   const status = tokenStore.getWebSocketStatus(tokenId);
   let connected = status === "connected";
 
   if (!connected) {
-    // 等待连接槽位，限制并发连接数
-    await waitForConnectionSlot();
-    onSlotChange?.(true);
-
     addLog({
       time: new Date().toLocaleTimeString(),
       message: `正在连接... (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
@@ -6394,10 +6407,14 @@ const ensureConnection = async (
       try {
         tokenStore.closeWebSocketConnection(tokenId);
       } finally {
-        releaseConnectionSlot();
+        releaseConnectionSlot(tokenId);
         onSlotChange?.(false);
       }
-      throw new Error("连接失败 (重试后仍超时)");
+      throw new Error(
+        isGameTokenRunning(tokenId)
+          ? "连接失败：该角色被游戏窗口占用"
+          : "连接失败 (重试后仍超时)",
+      );
     }
   }
 
@@ -6693,7 +6710,7 @@ const startBatch = async () => {
         try {
           tokenStore.closeWebSocketConnection(tokenId);
         } finally {
-          releaseConnectionSlot();
+          releaseConnectionSlot(tokenId);
         }
       }
       addLog({

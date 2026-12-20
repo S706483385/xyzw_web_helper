@@ -143,7 +143,7 @@ export function createTasksPkRoom(deps) {
               try {
                 tokenStore.closeWebSocketConnection(tokenId);
               } finally {
-                releaseConnectionSlot();
+                releaseConnectionSlot(tokenId);
               }
             }
             log(
