@@ -1,4 +1,9 @@
 import { PEACH_TASKS } from "@/utils/PeachTaskIds";
+import {
+  describeBookError,
+  isBookBatchUnsupported,
+  isBookCapped,
+} from "@/utils/bookUpgrade";
 
 /**
  * 开箱、钓鱼、招募类任务
@@ -421,13 +426,13 @@ export function createTasksItem(deps) {
 
   /**
    * 批量图鉴升星
-   */
-  /**
-   * 批量图鉴升星（book_batchupgrade）
    *
-   * 抓包（2026-11-20 13:01）：`book_batchupgrade { club: 1, isArtifact: false, isSkin: false }`
-   *   ← book_batchupgraderesp { role: { book: { bookPoint }, heroes: { "101": { bookStar: 6 } ... } } }
-   * 一条命令就是"把这批能升的都升掉"，返回里带所有被提升的英雄，需要循环到没有提升为止。
+   * 老版本：`book_batchupgrade { club:1, isArtifact:false, isSkin:false }` 一把把能升的都升掉。
+   * 2026-12-20 实测：新版本服务端已不接受这条命令（返回 600012），游戏里的「一键点亮」改成了
+   * 客户端遍历逐个发 `book_upgrade { heroId }`。所以这里改为：
+   *   1) 先试批量命令（老区服还能用就直接用，最快）；
+   *   2) 批量命令被拒 → 退化成逐个 book_upgrade，把每个英雄升到上限为止；
+   *   3) 600010（图鉴等级已达上限）视为正常结束，不再当成失败刷红字。
    */
   const batchBookUpgrade = async () => {
     if (selectedTokens.value.length === 0) return;
@@ -453,8 +458,20 @@ export function createTasksItem(deps) {
       try {
         await ensureConnection(tokenId);
 
+        const countBookStar = (res) => {
+          const heroes = res?.role?.heroes || {};
+          let n = 0;
+          for (const hero of Object.values(heroes)) {
+            if (hero && hero.bookStar !== undefined) n += 1;
+          }
+          return n;
+        };
+
+        let upgraded = 0;
         let rounds = 0;
-        let heroTouched = 0;
+        let usedBatch = true;
+
+        // —— 第一步：老版本批量命令 ——
         for (let i = 0; i < 50; i++) {
           if (shouldStop.value) break;
           try {
@@ -465,35 +482,105 @@ export function createTasksItem(deps) {
               8000,
             );
             rounds += 1;
-            const heroes = res?.role?.heroes || {};
-            let changed = 0;
-            for (const hero of Object.values(heroes)) {
-              if (hero && hero.bookStar !== undefined) changed += 1;
-            }
-            heroTouched += changed;
-            if (!changed) break; // 没有提升，说明没材料了
+            const changed = countBookStar(res);
+            if (!changed) break; // 没有提升，说明没材料/已满
+            upgraded += changed;
             log(`第 ${rounds} 轮：${changed} 个英雄图鉴星级提升`, "success");
           } catch (error) {
             const text = String(error.message || error);
-            if (rounds === 0) {
-              log(
-                `图鉴升星失败：${text.replace(/^服务器错误:\s*\d+\s*-\s*/, "")}`,
-                "warning",
-              );
+            if (isBookCapped(text)) {
+              log("图鉴已全部达上限，无需继续", "info");
+              break;
+            }
+            if (isBookBatchUnsupported(text)) {
+              // 新版本已废弃批量命令，走逐个升星
+              usedBatch = false;
+            } else if (rounds === 0) {
+              log(`批量图鉴升星失败：${describeBookError(text)}，改用逐个升星`, "warning");
+              usedBatch = false;
             } else {
-              log(`图鉴升星结束（已进行 ${rounds} 轮）`);
+              log(`批量图鉴升星结束（已进行 ${rounds} 轮）`);
             }
             break;
           }
           await new Promise((r) => setTimeout(r, delayConfig.action));
         }
 
-        tokenStatus.value[tokenId] = rounds ? "completed" : "pending";
+        // —— 第二步：新版本逐个 book_upgrade ——
+        if (!usedBatch && !shouldStop.value) {
+          let heroes = {};
+          try {
+            const info = await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "role_getroleinfo",
+              {},
+              8000,
+            );
+            heroes = info?.role?.heroes || {};
+          } catch {
+            heroes = {};
+          }
+
+          const heroIds = Object.keys(heroes).map(Number);
+          // 先升「差得最远」的，让日志看起来有意义；bookStar 未知（-1）的排在最后
+          heroIds.sort((a, b) => (heroes[a]?.bookStar ?? 99) - (heroes[b]?.bookStar ?? 99));
+
+          let capped = 0;
+          let failed = 0;
+          for (const heroId of heroIds) {
+            if (shouldStop.value) break;
+            for (let k = 0; k < 40; k++) {
+              try {
+                const res = await tokenStore.sendMessageWithPromise(
+                  tokenId,
+                  "book_upgrade",
+                  { heroId },
+                  8000,
+                );
+                const star = res?.role?.heroes?.[heroId]?.bookStar;
+                upgraded += 1;
+                rounds += 1;
+                if (star !== undefined) {
+                  addLog({
+                    time: new Date().toLocaleTimeString(),
+                    message: `${token?.name || tokenId}: 英雄 ${heroId} 图鉴升至 ${star}`,
+                    type: "success",
+                  });
+                }
+              } catch (error) {
+                const text = String(error.message || error);
+                if (isBookCapped(text)) {
+                  capped += 1;
+                  break;
+                }
+                if (k === 0) {
+                  failed += 1;
+                  log(
+                    `英雄 ${heroId} 图鉴升星跳过：${describeBookError(text)}`,
+                    "info",
+                  );
+                }
+                break;
+              }
+              await new Promise((r) => setTimeout(r, delayConfig.action));
+            }
+          }
+          if (!upgraded) {
+            log(
+              `图鉴已全部达上限${failed ? `，${failed} 个英雄条件不满足` : ""}`,
+              "info",
+            );
+          } else {
+            log(`逐个升星完成：提升 ${upgraded} 次`, "success");
+          }
+        }
+
+        tokenStatus.value[tokenId] = "completed";
         log(
-          rounds
-            ? `完成：${rounds} 轮，累计提升 ${heroTouched} 次`
-            : "没有可升星的图鉴",
-          rounds ? "success" : "warning",
+          upgraded
+            ? `完成：共提升 ${upgraded} 次${rounds ? `（请求 ${rounds} 次）` : ""}`
+            : "没有可升星的图鉴（已达上限或条件不满足）",
+          upgraded ? "success" : "info",
         );
       } catch (error) {
         tokenStatus.value[tokenId] = "failed";

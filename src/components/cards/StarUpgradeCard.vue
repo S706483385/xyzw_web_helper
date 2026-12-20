@@ -76,6 +76,7 @@ import { useMessage } from "naive-ui";
 import { computed, ref } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { HERO_DICT } from "@/utils/HeroList";
+import { describeBookError, isBookCapped } from "@/utils/bookUpgrade";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
@@ -215,14 +216,11 @@ const runBookUpgrade = async (mod) => {
   }
   try {
     state.value.isRunning = true;
+    let upgraded = 0;
     for (const heroId of heroIds.value) {
       if (state.value.stopRequested) break;
-      let skip = false;
       for (let i = 1; i <= 10; i++) {
-        if (state.value.stopRequested) {
-          skip = true;
-          break;
-        }
+        if (state.value.stopRequested) break;
         try {
           const res = await tokenStore.sendMessageWithPromise(
             tokenId,
@@ -232,24 +230,34 @@ const runBookUpgrade = async (mod) => {
           );
           const ok =
             res && (res.code === 0 || res.success === true || res.result === 0);
-          addLog(
-            `英雄ID:${heroId} 图鉴升星第${i}/10次`,
-            ok ? "success" : "error",
-          );
           if (!ok) throw new Error("图鉴升星失败");
-        } catch (err) {
+          upgraded += 1;
+          const star = res?.role?.heroes?.[heroId]?.bookStar;
           addLog(
-            `英雄ID:${heroId} 图鉴升星第${i}/10次失败，跳过剩余次数`,
-            "error",
+            `英雄ID:${heroId} 图鉴升至 ${star ?? "?"}（第${i}次）`,
+            "success",
           );
-          skip = true;
+        } catch (err) {
+          const text = String(err?.message || err);
+          // 600010 = 图鉴等级已达上限，是正常状态，不当错误刷屏
+          if (isBookCapped(text)) break;
+          addLog(
+            `英雄ID:${heroId} 图鉴升星跳过：${describeBookError(text)}`,
+            "info",
+          );
+          break;
         }
         await sleep(mod.delay);
-        if (skip) break;
       }
       state.value.done++;
     }
-    message.success(state.value.stopRequested ? "已停止" : "图鉴升星完成");
+    addLog(
+      upgraded ? `图鉴升星完成，共提升 ${upgraded} 次` : "图鉴已全部达上限，无需升星",
+      upgraded ? "success" : "info",
+    );
+    message.success(
+      state.value.stopRequested ? "已停止" : upgraded ? "图鉴升星完成" : "图鉴已全部达上限",
+    );
   } finally {
     state.value.isRunning = false;
   }
