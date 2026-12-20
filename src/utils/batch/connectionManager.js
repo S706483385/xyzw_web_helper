@@ -2,6 +2,7 @@
  * WebSocket连接管理器
  */
 import { isGameTokenRunning } from "@/utils/gameReservations";
+import { taskArbiter } from "./taskArbiter";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,14 +61,18 @@ export const waitForConnectionSlot = async (
   accountKey,
 ) => {
   if (tokenId && connectionQueue.tokens.has(tokenId)) return true;
+  // 定时任务优先：手动批量任务在这里让位，定时任务跑完自动继续
+  await taskArbiter.checkpoint("申请连接槽位");
   const perAccount = MAX_SESSIONS_PER_ACCOUNT;
   while (
     connectionQueue.active >= maxActive ||
     (accountKey && accountBusy(accountKey) >= perAccount)
   ) {
     if (isStopped?.()) return false;
+    await taskArbiter.checkpoint("等待连接槽位");
     await sleep(1000);
   }
+  await taskArbiter.checkpoint("获取连接槽位");
   connectionQueue.active++;
   if (tokenId) connectionQueue.tokens.add(tokenId);
   if (tokenId && accountKey) {

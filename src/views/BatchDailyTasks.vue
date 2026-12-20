@@ -3288,6 +3288,7 @@ import {
   pickArenaTargetId,
   releaseConnectionSlot,
   resolveAccountKey,
+  taskArbiter,
   validateCronExpression,
   waitForConnectionSlot,
 } from "@/utils/batch";
@@ -4201,7 +4202,7 @@ const manualExecuteTask = async (task) => {
   executingTaskIds.value.push(task.id);
   try {
     message.info(`开始执行任务: ${task.name}`);
-    await executeScheduledTask(task);
+    await executeScheduledTask(task, { manual: true });
     message.success(`任务 ${task.name} 执行完成`);
   } catch (e) {
     console.error(`执行任务 ${task.name} 失败:`, e);
@@ -5001,6 +5002,15 @@ onMounted(() => {
   // 监听Token刷新等待事件
   $emit.on("token:refresh:waiting", handleTokenRefreshWaiting);
 
+  // 仲裁器日志接入页面日志区（定时任务抢占、手动任务让位/恢复都在这里留痕）
+  taskArbiter.setLogger(({ message, type }) => {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message,
+      type: type || "info",
+    });
+  });
+
   // 诊断：URL 带 ?diag=concurrency 时自动跑「并发数压测」（正常使用不带该参数不受影响）
   try {
     const qs = window.location.search || `?${(window.location.hash.split("?")[1] || "")}`;
@@ -5075,7 +5085,7 @@ const scheduleTaskExecution = () => {
  */
 function getScheduledTask(taskName) {
   const tasks = {
-    startBatch,
+    startBatch: startBatchCore,
     batchAppointPkRoom,
     batchApexGuess,
     batchApexClaimTasks,
@@ -5129,7 +5139,9 @@ function getScheduledTask(taskName) {
     batchBuyDreamItems,
     batchXuanwuBlessing,
   };
-  return Object.hasOwn(tasks, taskName) ? tasks[taskName] : undefined;
+  if (!Object.hasOwn(tasks, taskName)) return undefined;
+  // 定时任务走原始函数，避免被「给定时任务让位」的判断挡住自己
+  return rawBatchTasks[taskName] || tasks[taskName];
 }
 
 // Verify task dependencies - 只验证基础依赖，WebSocket连接由具体任务函数处理
@@ -5220,7 +5232,15 @@ const verifyTaskDependencies = async (task) => {
 };
 
 // Execute a scheduled task with dependency verification
-const executeScheduledTask = async (task) => {
+const executeScheduledTask = async (task, options = {}) => {
+  // 定时任务优先：整轮执行期间，手动批量任务在任务边界让位。
+  // 手动点「立即执行」不算定时任务，先让位给别人再跑。
+  const isManualRun = options.manual === true;
+  if (isManualRun) {
+    await taskArbiter.checkpoint(`等待执行任务 ${task.name}`);
+  } else {
+    await taskArbiter.beginScheduled(task.name);
+  }
   scheduledExecDepth.value += 1;
   addLog({
     time: new Date().toLocaleTimeString(),
@@ -5372,21 +5392,32 @@ const executeScheduledTask = async (task) => {
     );
   } finally {
     scheduledExecDepth.value = Math.max(0, scheduledExecDepth.value - 1);
+    if (!isManualRun) taskArbiter.endScheduled();
   }
 };
 
 // 定时任务串行队列：多个任务在同一时刻到点时排队跑，
-// 避免几轮定时任务同时连接同一批账号（互相踢线 → 连接超时、重试也超时）
+// 避免几轮定时任务同时连接同一批账号（互相踢线 → 连接超时、重试也超时）。
+// 排队规则：先到点的先跑，后面的等前面的整轮跑完再开始。
 let scheduledRunChain = Promise.resolve();
+let scheduledQueuedCount = 0;
 const enqueueScheduledTask = (task) => {
-  if (scheduledExecDepth.value > 0) {
+  const runningName = taskArbiter.scheduledRunning;
+  if (scheduledExecDepth.value > 0 || scheduledQueuedCount > 0) {
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `定时任务 ${task.name} 排队等待：上一个定时任务还在执行`,
+      message: `定时任务 ${task.name} 已排队：等前面的定时任务${
+        runningName ? `「${runningName}」` : ""
+      }跑完再开始`,
       type: "warning",
     });
   }
-  const queued = scheduledRunChain.then(() => executeScheduledTask(task));
+  scheduledQueuedCount += 1;
+  taskArbiter.noteScheduledQueued();
+  const queued = scheduledRunChain.then(async () => {
+    scheduledQueuedCount = Math.max(0, scheduledQueuedCount - 1);
+    return executeScheduledTask(task);
+  });
   scheduledRunChain = queued.catch(() => {});
   return queued;
 };
@@ -6541,7 +6572,27 @@ const createTaskDeps = () => ({
 });
 
 // 初始化任务模块
-const tasksHangUp = createTasksHangUp(createTaskDeps());
+// 手动 / 定时两条入口分开：
+// - 页面按钮（手动）走 guard 后的版本：定时任务在跑或在排队时先排队等它整轮结束
+// - 定时任务调度走 rawBatchTasks 里的原函数：不受让位限制，否则会自己锁死自己
+const rawBatchTasks = {};
+const guardTaskModule = (mod) => {
+  const safe = {};
+  Object.entries(mod).forEach(([taskName, value]) => {
+    if (typeof value !== "function") {
+      safe[taskName] = value;
+      return;
+    }
+    rawBatchTasks[taskName] = value;
+    safe[taskName] = async (...args) => {
+      if (!(await taskArbiter.waitIdle(`任务 ${taskName}`))) return undefined;
+      return value(...args);
+    };
+  });
+  return safe;
+};
+
+const tasksHangUp = guardTaskModule(createTasksHangUp(createTaskDeps()));
 const {
   claimHangUpRewards,
   batchAddHangUpTime,
@@ -6552,10 +6603,10 @@ const {
   queryLegionById,
 } = tasksHangUp;
 
-const tasksBottle = createTasksBottle(createTaskDeps());
+const tasksBottle = guardTaskModule(createTasksBottle(createTaskDeps()));
 const { resetBottles, batchlingguanzi } = tasksBottle;
 
-const tasksTower = createTasksTower(createTaskDeps());
+const tasksTower = guardTaskModule(createTasksTower(createTaskDeps()));
 const {
   climbTower,
   climbWeirdTower,
@@ -6566,7 +6617,7 @@ const {
   batchUseAndMergeItems,
 } = tasksTower;
 
-const tasksItem = createTasksItem(createTaskDeps());
+const tasksItem = guardTaskModule(createTasksItem(createTaskDeps()));
 const {
   batchOpenBox,
   batchOpenBoxByPoints,
@@ -6586,14 +6637,14 @@ const {
   batchGenieSweep,
 } = tasksItem;
 
-const tasksDungeon = createTasksDungeon(createTaskDeps());
+const tasksDungeon = guardTaskModule(createTasksDungeon(createTaskDeps()));
 const { batchmengjing, batchDreamPush, batchBuyDreamItems } =
   tasksDungeon;
 
-const tasksArena = createTasksArena(createTaskDeps());
+const tasksArena = guardTaskModule(createTasksArena(createTaskDeps()));
 const { batcharenafight, batchTopUpFish, batchTopUpArena } = tasksArena;
 
-const tasksStore = createTasksStore(createTaskDeps());
+const tasksStore = guardTaskModule(createTasksStore(createTaskDeps()));
 const {
   legion_storebuygoods,
   legionStoreBuySkinCoins,
@@ -6603,18 +6654,18 @@ const {
   collection_claimfreereward,
 } = tasksStore;
 
-const tasksLegacy = createTasksLegacy(createTaskDeps());
+const tasksLegacy = guardTaskModule(createTasksLegacy(createTaskDeps()));
 const { batchLegacyClaim, batchLegacyGiftSendEnhanced } = tasksLegacy;
 
-const tasksFootball = createTasksFootball(createTaskDeps());
+const tasksFootball = guardTaskModule(createTasksFootball(createTaskDeps()));
 const { batchFootballBet } = tasksFootball;
 
-const tasksPkRoom = createTasksPkRoom(createTaskDeps());
+const tasksPkRoom = guardTaskModule(createTasksPkRoom(createTaskDeps()));
 const { batchAppointPkRoom } = tasksPkRoom;
 
-const tasksNightmareReward = createTasksNightmareReward(createTaskDeps());
+const tasksNightmareReward = guardTaskModule(createTasksNightmareReward(createTaskDeps()));
 const { batchNightmareReward } = tasksNightmareReward;
-const tasksStarChallenge = createTasksStarChallenge(createTaskDeps());
+const tasksStarChallenge = guardTaskModule(createTasksStarChallenge(createTaskDeps()));
 const { batchStarChallengeReward } = tasksStarChallenge;
 const activityOptions = ref({
   sign: true,
@@ -6622,10 +6673,10 @@ const activityOptions = ref({
   draw: true,
   cumulative: true,
 });
-const tasksActivity = createTasksActivity(createTaskDeps());
+const tasksActivity = guardTaskModule(createTasksActivity(createTaskDeps()));
 const { batchActivityAll, batchActivityDrawAll } = tasksActivity;
 
-const tasksApex = createTasksApex(createTaskDeps());
+const tasksApex = guardTaskModule(createTasksApex(createTaskDeps()));
 const { batchApexGuess, batchApexClaimTasks, batchApexVote } = tasksApex;
 
 // 助威目标名次（按票数倒序，默认第 1 名），对应界面「第1组」里的第 N 行
@@ -6635,10 +6686,10 @@ const voteRankOptions = Array.from({ length: 7 }, (_, index) => ({
   value: index + 1,
 }));
 
-const tasksCampChallenge = createTasksCampChallenge(createTaskDeps());
+const tasksCampChallenge = guardTaskModule(createTasksCampChallenge(createTaskDeps()));
 const { batchCampChallenge, batchCampChallengePet, batchCampClaimTasks } =
   tasksCampChallenge;
-const tasksXuanwuBlessing = createTasksXuanwuBlessing(createTaskDeps());
+const tasksXuanwuBlessing = guardTaskModule(createTasksXuanwuBlessing(createTaskDeps()));
 const { batchXuanwuBlessing } = tasksXuanwuBlessing;
 
 // 营地挑战模式选择
@@ -6682,7 +6733,7 @@ const onFootballPickChange = async (val) => {
   await batchFootballBet(val);
 };
 
-const startBatch = async () => {
+const startBatchCore = async () => {
   if (isRunning.value || selectedTokens.value.length === 0) return;
 
   isRunning.value = true;
@@ -6782,8 +6833,16 @@ const startBatch = async () => {
   else message.success("批量任务执行结束");
 };
 
+// 手动点「开始」：定时任务在跑或在排队时先排队，整轮结束后自动开始
+const startBatch = async () => {
+  if (!(await taskArbiter.waitIdle("批量日常"))) return;
+  return startBatchCore();
+};
+
 const stopBatch = () => {
   shouldStop.value = true;
+  // 让正在「让位给定时任务」而挂起/排队的手动任务也立刻退出，避免点了停止还卡着
+  taskArbiter.cancelWaits();
   addLog({
     time: new Date().toLocaleTimeString(),
     message: "正在停止...",

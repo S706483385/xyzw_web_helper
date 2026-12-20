@@ -5,6 +5,7 @@ import {
   isBookBatchUnsupported,
   isBookCapped,
 } from "@/utils/bookUpgrade";
+import { taskArbiter } from "./taskArbiter";
 
 /**
  * 开箱、钓鱼、招募类任务
@@ -141,6 +142,8 @@ export function createTasksItem(deps) {
     let rejected = 0;
 
     while (left > 0 && !shouldStop.value) {
+      // 定时任务到点优先：手动开箱在每批之间让位，定时任务跑完再接着开
+      if (!(await taskArbiter.checkpoint("开箱"))) break;
       const number = Math.min(10, left);
       let retryRejected = false;
       try {

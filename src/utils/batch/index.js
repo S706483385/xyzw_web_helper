@@ -10,6 +10,9 @@ export * from "./cronUtils.js";
 // Log utilities
 export * from "./logUtils.js";
 
+// 任务仲裁（定时任务优先、定时任务之间先到先跑）
+export { taskArbiter } from "./taskArbiter.js";
+
 export { createTasksActivity } from "./tasksActivity.js";
 export { createTasksApex } from "./tasksApex.js";
 export { createTasksArena } from "./tasksArena.js";
