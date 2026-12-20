@@ -83,6 +83,44 @@ export function refreshGameToken(tokenId, owner) {
   }
 }
 
+/**
+ * 强制收回账号占用（用于批量任务抢占）。
+ * 不校验 owner：同一标签页内会立刻触发 gameLauncher 的占用监听并关闭窗口，
+ * 其他标签页通过 storage 事件同样会自行关闭窗口。
+ */
+export function forceReleaseGameTokens(tokenIds) {
+  const ids = (Array.isArray(tokenIds) ? tokenIds : [tokenIds]).filter(Boolean);
+  if (!ids.length) return [];
+  let previous;
+  try {
+    previous = read();
+  } catch {
+    return [];
+  }
+  const next = { ...previous };
+  const released = [];
+  for (const id of ids) {
+    if (!next[id]) continue;
+    delete next[id];
+    released.push(id);
+  }
+  if (!released.length) return [];
+  try {
+    write(next);
+  } catch {
+    return [];
+  }
+  // 游戏窗口可能残留「其他标签页正在连接」状态，会让批量在 30s 内无法建链。
+  for (const id of released) {
+    try {
+      localStorage.removeItem(`ws_connection_${id}`);
+    } catch {
+      /* storage 不可用时忽略 */
+    }
+  }
+  return released;
+}
+
 export function releaseGameToken(tokenId, owner) {
   if (!owner) return;
   try {

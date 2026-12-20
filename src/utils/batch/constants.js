@@ -151,6 +151,8 @@ export const defaultBatchSettings = {
   maxActive: 5,
   connectionTimeout: 10000,
   reconnectDelay: 1000,
+  // 执行前强制关闭该账号的在线游戏窗口（游戏窗口让位给批量任务）
+  closeOnlineGame: true,
   maxLogEntries: 1000,
   cdkCodes: "",
   cdkPlatformType: "h5",

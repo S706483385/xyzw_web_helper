@@ -2,6 +2,7 @@
  * WebSocket连接管理器
  */
 import { isGameTokenRunning } from "@/utils/gameReservations";
+import { closeOnlineGamesForBatch } from "./onlineGameGuard";
 import { taskArbiter } from "./taskArbiter";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -168,9 +169,27 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
       throw new Error(`Token not found: ${tokenId}`);
     }
 
-    // 该角色正被「游戏窗口」占用时直接给明确原因，不要傻等超时
+    // 该角色正被「游戏窗口」占用：开启抢占时强制关闭游戏窗口，否则给明确原因
     if (isGameTokenRunning(tokenId)) {
-      throw new Error("该角色正在游戏窗口中运行，请先关闭游戏窗口再跑批量任务");
+      const closed =
+        batchSettings.closeOnlineGame === false
+          ? []
+          : closeOnlineGamesForBatch([tokenId]);
+      if (closed.length) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${latestToken.name || tokenId}：已强制关闭在线游戏窗口，优先执行批量任务`,
+          type: "warning",
+        });
+        await sleep(1200);
+      }
+      if (isGameTokenRunning(tokenId)) {
+        throw new Error(
+          batchSettings.closeOnlineGame === false
+            ? "该角色正在游戏窗口中运行，请先关闭游戏窗口再跑批量任务"
+            : "该角色的在线游戏窗口未能关闭，已跳过本次任务",
+        );
+      }
     }
 
     // 每次 ensureConnection 都占一个槽位（已连接也算），保证调用方的 release 总能对上

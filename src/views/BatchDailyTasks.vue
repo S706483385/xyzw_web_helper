@@ -2660,6 +2660,17 @@
                   style="width: 100px"
                 />
               </div>
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">执行前关闭在线游戏（优先批量）</label>
+                <n-switch v-model:value="batchSettings.closeOnlineGame" />
+              </div>
             </div>
             <n-divider title-placement="left" style="margin: 12px 0 8px 0"
               >系统设置</n-divider
@@ -3293,6 +3304,7 @@ import {
   waitForConnectionSlot,
 } from "@/utils/batch";
 import { isGameTokenRunning } from "@/utils/gameReservations";
+import { closeOnlineGamesForBatch } from "@/utils/batch/onlineGameGuard";
 import {
   blackMarketItemCatalog,
   createBlackMarketPurchaseEntry,
@@ -3986,6 +3998,8 @@ const batchSettings = reactive({
   maxActive: 5,
   connectionTimeout: 10000,
   reconnectDelay: 1000,
+  // 执行批量任务前强制关闭该账号的在线游戏窗口（游戏窗口优先让位给批量任务）
+  closeOnlineGame: true,
   maxLogEntries: 1000,
   // 页面刷新配置
   enableRefresh: false,
@@ -5296,6 +5310,9 @@ const executeScheduledTask = async (task, options = {}) => {
     // Always use the latest selectedTokens from the task that exist in current tokens.value
     selectedTokens.value = [...availableTokens];
 
+    // 定时任务优先于在线游戏：先把这些账号的游戏窗口关掉
+    await closeOnlineGamesForRun(availableTokens, `定时任务 ${task.name}`);
+
     // Task types share account connections and run state; account-level concurrency stays inside each task.
     for (const taskName of task.selectedTasks) {
       if (shouldStop.value) break;
@@ -6524,9 +6541,27 @@ const ensureConnection = async (
     throw new Error(`Token not found: ${tokenId}`);
   }
 
-  // 该角色正被「游戏窗口」占用时直接给明确原因，不要傻等超时
+  // 该角色正被「游戏窗口」占用：开启抢占时强制关闭游戏窗口，否则给明确原因
   if (isGameTokenRunning(tokenId)) {
-    throw new Error("该角色正在游戏窗口中运行，请先关闭游戏窗口再跑批量任务");
+    const closed =
+      batchSettings.closeOnlineGame === false
+        ? []
+        : closeOnlineGamesForBatch([tokenId]);
+    if (closed.length) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `${latestToken.name || tokenId}：已强制关闭在线游戏窗口，优先执行批量任务`,
+        type: "warning",
+      });
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    if (isGameTokenRunning(tokenId)) {
+      throw new Error(
+        batchSettings.closeOnlineGame === false
+          ? "该角色正在游戏窗口中运行，请先关闭游戏窗口再跑批量任务"
+          : "该角色的在线游戏窗口未能关闭，已跳过本次任务",
+      );
+    }
   }
 
   // 每次 ensureConnection 都占一个槽位（已连接也算），保证调用方的 release 总能对上
@@ -6843,6 +6878,24 @@ const onFootballPickChange = async (val) => {
   await batchFootballBet(val);
 };
 
+// 整轮开始前：把本轮账号占着的在线游戏窗口一次性关掉，让批量任务优先跑
+const closeOnlineGamesForRun = async (tokenIds, runLabel) => {
+  if (batchSettings.closeOnlineGame === false) return [];
+  const closed = closeOnlineGamesForBatch(tokenIds);
+  if (!closed.length) return closed;
+  const names = closed.map(
+    (id) => tokens.value.find((t) => t.id === id)?.name || id,
+  );
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `=== 已强制关闭 ${closed.length} 个在线游戏窗口（优先执行${runLabel}）：${names.join("、")} ===`,
+    type: "warning",
+  });
+  // 等游戏窗口把 WS 连接释放掉，避免批量建链被服务端判为重复登录
+  await new Promise((r) => setTimeout(r, 1200));
+  return closed;
+};
+
 const startBatchCore = async () => {
   if (isRunning.value || selectedTokens.value.length === 0) return;
 
@@ -6853,6 +6906,8 @@ const startBatchCore = async () => {
   selectedTokens.value.forEach((id) => {
     tokenStatus.value[id] = "waiting";
   });
+
+  await closeOnlineGamesForRun(selectedTokens.value, "批量日常");
 
   // 并行执行任务，但通过connectionQueue限制并发连接数
   const taskPromises = selectedTokens.value.map(async (tokenId) => {
