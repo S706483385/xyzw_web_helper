@@ -13,23 +13,70 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * 并发上限彻底失效，定时任务一口气连十几个号，被游戏服务端踢线 → 表现为连接超时、重试也超时。
  * 现在同一个 token 重复占用/重复释放都是幂等的。
  */
-export const connectionQueue = { active: 0, tokens: new Set() };
+export const connectionQueue = {
+  active: 0,
+  tokens: new Set(),
+  // 同一游戏账号（roleId）当前占用的槽位。服务端实测：同一账号最多 5 路同时在线，
+  // 第 6 路会立刻返回 [200350]，所以并发上限必须「按账号」再卡一层。
+  byAccount: new Map(),
+  tokenAccountId: new Map(),
+};
+
+/** 同一游戏账号允许的同时在线会话数（2026-12-20 实测：5 路稳定，第 6 路报 200350） */
+export const MAX_SESSIONS_PER_ACCOUNT = 5;
+
+/**
+ * 解析 token 所属「游戏账号」（服务端是按 roleToken 里的 roleId 计会话数的）。
+ * token.token 通常是 {roleToken, roleId, sessId, connId} 的 JSON 字符串。
+ */
+export const resolveAccountKey = (token) => {
+  if (!token) return undefined;
+  try {
+    const raw = typeof token.token === "string" ? token.token : null;
+    if (raw && raw.trim().startsWith("{")) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.roleId) return String(parsed.roleId);
+    }
+  } catch {
+    /* 解析失败则退回外层字段 */
+  }
+  return token.roleId ? String(token.roleId) : token.id;
+};
+
+const accountBusy = (accountKey) => connectionQueue.byAccount.get(accountKey)?.size || 0;
 
 /**
  * 申请一个连接槽位（同一个 token 重复申请不会重复计数）。
  * @param {string} tokenId 账号 id
- * @param {number} maxActive 并发上限
+ * @param {number} maxActive 全局并发上限
  * @param {() => boolean} [isStopped] 停止判定，返回 true 时放弃等待
+ * @param {string|number} [accountKey] 该 token 所属游戏账号（roleId），用于按账号限流
  * @returns {Promise<boolean>} 是否拿到槽位
  */
-export const waitForConnectionSlot = async (tokenId, maxActive, isStopped) => {
+export const waitForConnectionSlot = async (
+  tokenId,
+  maxActive,
+  isStopped,
+  accountKey,
+) => {
   if (tokenId && connectionQueue.tokens.has(tokenId)) return true;
-  while (connectionQueue.active >= maxActive) {
+  const perAccount = MAX_SESSIONS_PER_ACCOUNT;
+  while (
+    connectionQueue.active >= maxActive ||
+    (accountKey && accountBusy(accountKey) >= perAccount)
+  ) {
     if (isStopped?.()) return false;
     await sleep(1000);
   }
   connectionQueue.active++;
   if (tokenId) connectionQueue.tokens.add(tokenId);
+  if (tokenId && accountKey) {
+    connectionQueue.tokenAccountId.set(tokenId, accountKey);
+    if (!connectionQueue.byAccount.has(accountKey)) {
+      connectionQueue.byAccount.set(accountKey, new Set());
+    }
+    connectionQueue.byAccount.get(accountKey).add(tokenId);
+  }
   return true;
 };
 
@@ -41,11 +88,25 @@ export const releaseConnectionSlot = (tokenId) => {
   if (tokenId) {
     if (!connectionQueue.tokens.has(tokenId)) return;
     connectionQueue.tokens.delete(tokenId);
+    const accountKey = connectionQueue.tokenAccountId.get(tokenId);
+    if (accountKey) {
+      const set = connectionQueue.byAccount.get(accountKey);
+      if (set) {
+        set.delete(tokenId);
+        if (!set.size) connectionQueue.byAccount.delete(accountKey);
+      }
+      connectionQueue.tokenAccountId.delete(tokenId);
+    }
   }
   if (connectionQueue.active > 0) {
     connectionQueue.active--;
   }
 };
+
+/**
+ * 申请一个连接槽位（同一个 token 重复申请不会重复计数）。
+ * 实现见文件顶部（同时受全局 maxActive 与「单账号最多 5 路」两道限制）。
+ */
 
 /**
  * 创建连接管理器
@@ -59,8 +120,13 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
   /**
    * 等待连接槽位
    */
-  const waitSlot = async (tokenId) =>
-    waitForConnectionSlot(tokenId, batchSettings.maxActive);
+  const waitSlot = async (tokenId, accountKey) =>
+    waitForConnectionSlot(
+      tokenId,
+      batchSettings.maxActive,
+      undefined,
+      accountKey,
+    );
 
   /**
    * 释放连接槽位
@@ -103,7 +169,7 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
     }
 
     // 每次 ensureConnection 都占一个槽位（已连接也算），保证调用方的 release 总能对上
-    await waitSlot(tokenId);
+    await waitSlot(tokenId, resolveAccountKey(latestToken));
 
     const status = tokenStore.getWebSocketStatus(tokenId);
     let connected = status === "connected";

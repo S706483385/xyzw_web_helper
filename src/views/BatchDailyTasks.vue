@@ -2607,7 +2607,7 @@
                   align-items: center;
                 "
               >
-                <label class="setting-label">最大并发数</label>
+                <label class="setting-label">最大并发数（同一账号最多 5 路）</label>
                 <n-input-number
                   v-model:value="batchSettings.maxActive"
                   :min="1"
@@ -3242,6 +3242,7 @@ import {
 import { $emit } from "@/stores/events/index.ts";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import { apexScheduleMap } from "@/utils/apexStageMap";
+import { runConcurrencyDiagnostic } from "@/utils/concurrencyDiag";
 // Import batch task modules
 import {
   addTaskSaveLog,
@@ -3279,6 +3280,7 @@ import {
   matchesCronExpression,
   pickArenaTargetId,
   releaseConnectionSlot,
+  resolveAccountKey,
   validateCronExpression,
   waitForConnectionSlot,
 } from "@/utils/batch";
@@ -3973,7 +3975,7 @@ const batchSettings = reactive({
   refreshDelay: 1000, // 刷新延迟
   longDelay: 3000, // 长延迟（功法赠送等）
   // 其他配置
-  maxActive: 2,
+  maxActive: 5,
   connectionTimeout: 10000,
   reconnectDelay: 1000,
   maxLogEntries: 1000,
@@ -4990,6 +4992,24 @@ onMounted(() => {
   loadTaskTemplates();
   // 监听Token刷新等待事件
   $emit.on("token:refresh:waiting", handleTokenRefreshWaiting);
+
+  // 诊断：URL 带 ?diag=concurrency 时自动跑「并发数压测」（正常使用不带该参数不受影响）
+  try {
+    const qs = window.location.search || `?${(window.location.hash.split("?")[1] || "")}`;
+    if (new URLSearchParams(qs).get("diag") === "concurrency") {
+      setTimeout(() => {
+        runConcurrencyDiagnostic({ tokenStore, onLog: addLog }).catch((err) => {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `并发自测异常：${err?.message || err}`,
+            type: "error",
+          });
+        });
+      }, 2000);
+    }
+  } catch {
+    /* 忽略诊断参数解析失败 */
+  }
 });
 
 // Cleanup countdown interval on unmount
@@ -6364,6 +6384,7 @@ const ensureConnection = async (
     tokenId,
     batchSettings.maxActive,
     () => shouldStop.value,
+    resolveAccountKey(latestToken),
   );
   if (!gotSlot) {
     const error = new Error("批量任务已停止，取消等待连接槽位");

@@ -147,7 +147,7 @@ export const defaultBatchSettings = {
   tokenListColumns: 2,
   commandDelay: 500,
   taskDelay: 500,
-  maxActive: 2,
+  maxActive: 5,
   connectionTimeout: 10000,
   reconnectDelay: 1000,
   maxLogEntries: 1000,
