@@ -324,15 +324,18 @@ export class DailyTaskRunner {
     const isTodayAvailable = (stamp) =>
       !Number.isFinite(stamp) || stamp < roleData.dailyTask.dailyTime;
 
-    // 官方字段：area:arena:last 记录今日竞技场战斗次数，上限 3 次
-    const getArenaRemainingFree = (role = this.roleData) => {
+    // 官方字段：area:arena:last = 今日竞技场战斗总次数（实测可为 6/9，不是"剩余免费次数"），
+    // statisticsTime[area:arena:last] = 该计数最后更新时间。
+    // 游戏每日前 3 场免费，协议不暴露剩余免费次数，故用"今日已打场次"推算还需补几场：
+    // 以前写成 3 - 已打场次 当作"剩余免费"，已打 9 场时恒为 0，只跑 1 场就收工。
+    const ARENA_DAILY_FREE = 3;
+    const getArenaUsedToday = (role = this.roleData) => {
       const statKey = "area:arena:last";
-      const statsTime = role.statisticsTime?.[statKey] ?? 0;
+      const statsTime = role.statisticsTime?.[statKey];
       const isToday =
         Number.isFinite(statsTime) &&
         statsTime >= (role.dailyTask?.dailyTime || 0);
-      const usedToday = isToday ? Number(role.statistics?.[statKey]) || 0 : 0;
-      return Math.max(0, 3 - usedToday);
+      return isToday ? Number(role.statistics?.[statKey]) || 0 : 0;
     };
 
     const taskList = [];
@@ -526,15 +529,18 @@ export class DailyTaskRunner {
       });
     }
 
-    // 2. 竞技场 (根据官方 area:arena:last 动态判断免费，循环打满免费)
+    // 2. 竞技场（每日前 3 场免费：按今日已打场次补齐到 3 场，多出来的不打，避免扣门票）
+    const arenaUsedAtStart = getArenaUsedToday();
     if (
       settings.arenaEnable &&
-      (getArenaRemainingFree() > 0 || !isTaskCompleted(13))
+      (arenaUsedAtStart < ARENA_DAILY_FREE || !isTaskCompleted(13))
     ) {
       taskList.push({
         name: "竞技场免费挑战",
         execute: async () => {
-          this.log("开始竞技场免费战斗流程");
+          this.log(
+            `开始竞技场免费战斗流程（今日已打 ${arenaUsedAtStart}/${ARENA_DAILY_FREE} 场）`,
+          );
           const hour = new Date().getHours();
           if (!settings.ignoreTimeCheck && hour < 6) {
             this.log("当前时间未到6点，跳过竞技场战斗", "warning");
@@ -545,11 +551,23 @@ export class DailyTaskRunner {
             return false;
           }
 
+          // 计划场次：补满 3 场免费；若今天免费已打满但任务条件还差，则补 1 场
+          let plannedFights = Math.max(
+            ARENA_DAILY_FREE - getArenaUsedToday(),
+            0,
+          );
+          if (plannedFights === 0 && !isTaskCompleted(13)) plannedFights = 1;
+          if (plannedFights === 0) {
+            this.log("今日竞技场免费次数已用完，跳过", "info");
+            return true;
+          }
+
           await this.switchToFormationIfNeeded(
             tokenId,
             settings.arenaFormation,
             "竞技场阵容",
           );
+          // 进场一次即可：重复 arena_startarea 会被服务端拒绝并中断后续挑战
           try {
             await this.executeGameCommand(
               tokenId,
@@ -562,26 +580,35 @@ export class DailyTaskRunner {
           }
 
           let battleCount = 0;
-          const maxSafetyLimit = 5;
-          while (
-            (getArenaRemainingFree() > 0 || !isTaskCompleted(13)) &&
-            battleCount < maxSafetyLimit
-          ) {
-            const leftFree = getArenaRemainingFree();
+          while (battleCount < plannedFights) {
             battleCount++;
             this.log(
-              `竞技场战斗 第${battleCount}场 (当前剩余免费: ${leftFree}次)`,
+              `竞技场战斗 第${battleCount}/${plannedFights}场（今日累计 ${getArenaUsedToday()}/${ARENA_DAILY_FREE}）`,
             );
 
-            const targets = await this.executeGameCommand(
-              tokenId,
-              "arena_getareatarget",
-              {},
-              `获取竞技场目标${battleCount}`,
-            );
+            let targets;
+            try {
+              targets = await this.executeGameCommand(
+                tokenId,
+                "arena_getareatarget",
+                {},
+                `获取竞技场目标${battleCount}`,
+              );
+            } catch (e) {
+              this.log(`第${battleCount}场获取目标失败，停止本账号竞技场: ${e.message}`, "warning");
+              break;
+            }
 
             const targetId = targets?.roleList?.[0]?.roleId;
-            if (targetId) {
+            if (!targetId) {
+              this.log(
+                `竞技场战斗第${battleCount}场 - 未找到可用目标: ${JSON.stringify(targets)}`,
+                "warning",
+              );
+              break;
+            }
+
+            try {
               await this.executeGameCommand(
                 tokenId,
                 "fight_startareaarena",
@@ -589,19 +616,19 @@ export class DailyTaskRunner {
                 `竞技场战斗第${battleCount}场`,
                 10000,
               );
-            } else {
-              this.log(
-                `竞技场战斗第${battleCount}场 - 未找到可用目标: ${JSON.stringify(targets)}`,
-                "warning",
-              );
-              return false;
+            } catch (e) {
+              // 免费用完/无门票时服务端会拒绝，此时停手不再硬打
+              this.log(`第${battleCount}场战斗失败，停止本账号竞技场: ${e.message}`, "warning");
+              break;
             }
 
             await this.refreshServerRole(tokenId);
-            await this.sleep(1000);
+            await this.sleep(1200);
           }
 
-          this.log(`竞技场战斗流程结束，共执行 ${battleCount} 场`);
+          this.log(
+            `竞技场战斗流程结束，本次执行 ${battleCount} 场，今日累计 ${getArenaUsedToday()}/${ARENA_DAILY_FREE} 场`,
+          );
           return true;
         },
       });
