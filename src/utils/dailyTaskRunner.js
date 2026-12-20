@@ -825,13 +825,23 @@ export class DailyTaskRunner {
       const mjbattleTeam = { 0: 107 };
       taskList.push({
         name: "咸王梦境",
-        execute: () =>
-          this.executeGameCommand(
-            tokenId,
-            "dungeon_selecthero",
-            { battleTeam: mjbattleTeam },
-            "咸王梦境",
-          ),
+        execute: async () => {
+          try {
+            return await this.executeGameCommand(
+              tokenId,
+              "dungeon_selecthero",
+              { battleTeam: mjbattleTeam },
+              "咸王梦境",
+            );
+          } catch (err) {
+            // 2600040 = 已经选择过上阵咸将（本期梦境已选好），属于正常情况
+            if (/2600040/.test(err?.message || "")) {
+              this.log("咸王梦境 - 已选择过上阵咸将，跳过", "info");
+              return null;
+            }
+            throw err;
+          }
+        },
       });
     }
 

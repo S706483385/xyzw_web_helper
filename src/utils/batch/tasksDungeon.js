@@ -60,19 +60,33 @@ export function createTasksDungeon(deps) {
           dayOfWeek === 3 ||
           dayOfWeek === 4
         ) {
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "dungeon_selecthero",
-            { battleTeam: mjbattleTeam },
-            5000,
-          );
+          try {
+            await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "dungeon_selecthero",
+              { battleTeam: mjbattleTeam },
+              5000,
+            );
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `=== ${token.name} 咸王梦境已完成 ===`,
+              type: "success",
+            });
+          } catch (selErr) {
+            const selMsg = selErr?.message || "";
+            // 2600040 = 已经选择过上阵咸将，说明本期梦境早就选好了，属于正常情况
+            if (/2600040/.test(selMsg)) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `=== ${token.name} 已选择过上阵咸将，无需重复选择 ===`,
+                type: "success",
+              });
+            } else {
+              throw selErr;
+            }
+          }
           await new Promise((r) => setTimeout(r, 500));
           tokenStatus.value[tokenId] = "completed";
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `=== ${token.name} 咸王梦境已完成 ===`,
-            type: "success",
-          });
         } else {
           addLog({
             time: new Date().toLocaleTimeString(),
