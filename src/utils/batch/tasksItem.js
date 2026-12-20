@@ -1015,56 +1015,28 @@ export function createTasksItem(deps) {
           5000,
         );
 
-        // 解析灯神进度和扫荡券
-        const role = roleInfoRes?.role || roleInfoRes?.data?.role || {};
-        const genieData = role.genie || {};
-        // 扫荡券 ID 1021
-        const sweepTicketCount = role.items?.[1021]?.quantity || 0;
+        // 解析灯神进度与扫荡券
+        let role = roleInfoRes?.role || roleInfoRes?.data?.role || {};
+        let genieData = role.genie || {};
+        // 扫荡券 ID 1021（只用于监控，绝不主动消耗）
+        const getTicketCount = (r) => r?.items?.[1021]?.quantity || 0;
 
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 当前扫荡券数量: ${sweepTicketCount}`,
+          message: `${token.name} 当前扫荡券数量: ${getTicketCount(role)}（本次只用免费次数，不动扫荡券）`,
           type: "info",
         });
 
-        if (sweepTicketCount <= 0) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 扫荡券不足，停止扫荡`,
-            type: "warning",
-          });
-          tokenStatus.value[tokenId] = "completed";
-          return;
-        }
-
-        // 计算最高层数
-        // 1-4: 魏蜀吴群 (0-16 -> 1-17层)
-        // 5: 深海 (0-9 -> 1-10层)
-        let maxLayer = -1;
-        let bestGenieId = -1;
-
-        // 检查魏蜀吴群 (1-4)
-        for (let i = 1; i <= 4; i++) {
-          if (genieData[i] !== undefined) {
-            // 数据值 0 代表 1 层? 用户说 0-16 代表 1-17 层
-            // 假设 genieData[i] 是已通过的层数索引
-            const currentLayer = genieData[i] + 1;
-            if (currentLayer > maxLayer) {
-              maxLayer = currentLayer;
-              bestGenieId = i;
-            }
-          }
-        }
-
-        if (bestGenieId === -1) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 未找到可扫荡的灯神关卡`,
-            type: "warning",
-          });
-          tokenStatus.value[tokenId] = "completed";
-          return;
-        }
+        // 免费次数由服务器统计字段记录：genie:daily:free:<genieId>
+        // statisticsTime 里该时间戳早于当日 dailyTime 即说明今天还没扫过
+        const dailyTime = Number(role.dailyTask?.dailyTime) || 0;
+        const freeUsedToday = (gid) => {
+          const t = Number(role.statisticsTime?.[`genie:daily:free:${gid}`]) || 0;
+          return t >= dailyTime && dailyTime > 0;
+        };
+        const weekDay = dailyTime
+          ? new Date((dailyTime + 8 * 3600) * 1000).getUTCDay()
+          : new Date().getDay();
 
         const genieNames = {
           1: "魏国",
@@ -1073,59 +1045,98 @@ export function createTasksItem(deps) {
           4: "群雄",
           5: "深海",
         };
+
+        // 收集今天还有免费次数的灯神（1-4 每天各 1 次，5 号深海仅周一）
+        const candidates = [];
+        for (let gid = 1; gid <= 4; gid++) {
+          if (genieData[gid] === undefined) continue;
+          if (freeUsedToday(gid)) continue;
+          candidates.push(gid);
+        }
+        if (genieData[5] !== undefined && weekDay === 1 && !freeUsedToday(5)) {
+          candidates.push(5);
+        }
+
+        if (candidates.length === 0) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 今日免费扫荡次数已用完，跳过（未消耗扫荡券）`,
+            type: "warning",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 扫荡: ${genieNames[bestGenieId]}灯神 (第${maxLayer}层)`,
+          message: `${token.name} 今日可用免费扫荡: ${candidates
+            .map((g) => genieNames[g])
+            .join("、")}`,
           type: "info",
         });
 
-        // 开始扫荡
-        let remainingTickets = sweepTicketCount;
+        let sweptCount = 0;
+        for (const gid of candidates) {
+          if (shouldStop.value) break;
 
-        while (remainingTickets > 0 && !shouldStop.value) {
-          const sweepCnt = Math.min(remainingTickets, 20);
+          const ticketsBefore = getTicketCount(role);
+          const layer = (genieData[gid] ?? 0) + 1;
 
           try {
+            // 关键：不带 sweepCnt，走每日免费次数，不会消耗扫荡券
+            const params = gid === 5 ? { genieId: gid, sweepCnt: 1 } : { genieId: gid };
             const res = await tokenStore.sendMessageWithPromise(
               tokenId,
               "genie_sweep",
-              {
-                genieId: bestGenieId,
-                sweepCnt,
-              },
+              params,
               5000,
             );
 
-            const ok = res && (res.role || res.role.items);
-
-            if (ok) {
+            const ok = !!(res && (res.role || res.role.items));
+            if (!ok) {
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 扫荡成功 ${sweepCnt} 次`,
-                type: "success",
-              });
-              remainingTickets = res.role.items?.[1021]?.quantity || 0;
-            } else {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 扫荡失败: ${res.hint || "未知错误"}`,
+                message: `${token.name} ${genieNames[gid]}灯神免费扫荡失败: ${res?.hint || "未知错误"}`,
                 type: "error",
               });
-              break; // 失败则停止
+              continue;
             }
+
+            role = res.role;
+            genieData = role.genie || genieData;
+            sweptCount++;
+
+            const ticketsAfter = getTicketCount(role);
+            if (ticketsAfter < ticketsBefore) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 警告：扫荡券被消耗 ${ticketsBefore - ticketsAfter} 张，已立即中止后续扫荡`,
+                type: "error",
+              });
+              break;
+            }
+
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} ${genieNames[gid]}灯神免费扫荡成功（第${layer}层，扫荡券未变）`,
+              type: "success",
+            });
           } catch (err) {
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} 扫荡请求异常: ${err.message}`,
+              message: `${token.name} ${genieNames[gid]}灯神扫荡请求异常: ${err.message}`,
               type: "error",
             });
-            break;
           }
 
-          if (remainingTickets > 0) {
-            await new Promise((r) => setTimeout(r, delayConfig.action));
-          }
+          await new Promise((r) => setTimeout(r, delayConfig.action));
         }
+
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 免费扫荡完成 ${sweptCount} 次，扫荡券剩余 ${getTicketCount(role)} 张`,
+          type: "info",
+        });
 
         // 刷新信息
         await tokenStore.sendMessage(tokenId, "role_getroleinfo");

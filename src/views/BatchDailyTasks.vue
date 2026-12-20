@@ -429,7 +429,7 @@
                   @click="batchGenieSweep"
                   :disabled="isRunning || selectedTokens.length === 0"
                 >
-                  一键灯神扫荡
+                  一键灯神扫荡（只用免费次数）
                 </n-button>
                 <n-popselect
                   :value="campChallengeMode"
