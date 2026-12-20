@@ -250,7 +250,8 @@ export function createTasksTower(deps) {
               type: "info",
             });
 
-            await new Promise((r) => setTimeout(r, 1000));
+            // 实测：每场间隔 2s 稳定不触发 400340（1s 连续打 10 场左右会被限流并踢线）
+            await new Promise((r) => setTimeout(r, 2200));
 
             // Refresh energy
             // 默认每5次刷新一次，或体力不足时刷新
@@ -288,16 +289,15 @@ export function createTasksTower(deps) {
                 });
                 break;
               }
-              const waitMs = Math.min(15000, 2500 * rateLimitHits);
+              const waitMs = Math.min(30000, 6000 * rateLimitHits);
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `${token.name} 操作过快（400340），${Math.round(waitMs / 1000)}s 后重试（第 ${rateLimitHits} 次）`,
                 type: "warning",
               });
+              // 400340 时服务端会顺手把连接踢掉，先重连再等，避免等完发现是「未连接」
+              await reconnectToken(tokenId);
               await new Promise((r) => setTimeout(r, waitMs));
-              if (tokenStore.getWebSocketStatus(tokenId) !== "connected") {
-                await reconnectToken(tokenId);
-              }
               continue;
             }
 
@@ -577,13 +577,15 @@ export function createTasksTower(deps) {
 
             count++;
             consecutiveFailures = 0;
+            rateLimitHits = 0;
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `${token.name} 爬怪异塔第 ${count} 次`,
               type: "info",
             });
 
-            await new Promise((r) => setTimeout(r, 500));
+            // 每场之间留出间隔，避免服务端「操作过快」限流
+            await new Promise((r) => setTimeout(r, 2000));
 
             const evotowerinfo2 = await tokenStore.sendMessageWithPromise(
               tokenId,
@@ -673,16 +675,14 @@ export function createTasksTower(deps) {
                 });
                 break;
               }
-              const waitMs = Math.min(15000, 2500 * rateLimitHits);
+              const waitMs = Math.min(30000, 6000 * rateLimitHits);
               addLog({
                 time: new Date().toLocaleTimeString(),
                 message: `${token.name} 操作过快（400340），${Math.round(waitMs / 1000)}s 后重试（第 ${rateLimitHits} 次）`,
                 type: "warning",
               });
+              await reconnectToken(tokenId);
               await new Promise((r) => setTimeout(r, waitMs));
-              if (tokenStore.getWebSocketStatus(tokenId) !== "connected") {
-                await reconnectToken(tokenId);
-              }
               continue;
             }
 
