@@ -107,6 +107,101 @@ export function createTasksItem(deps) {
     throw new Error("开箱重试次数已用尽");
   };
 
+  /** 读某个宝箱的真实库存（role.items[itemId].quantity） */
+  const readBoxQuantity = async (tokenId, itemId) => {
+    const res = await tokenStore.sendMessageWithPromise(
+      tokenId,
+      "role_getroleinfo",
+      {},
+      8000,
+    );
+    const role = res?.role || res?.data?.role || {};
+    return role.items?.[itemId]?.quantity || 0;
+  };
+
+  /**
+   * 按目标数量开箱（每批 10 个，最后一批按真实余数）。
+   *
+   * 400122「宝箱数量已发生变化」= 本批请求数超过服务端真实剩余（常见于计划数量比实际多、
+   * 或库存被别处消耗）。服务端会整批拒收，所以这时重新读一次真实库存，
+   * 把目标压到实际数量继续开，而不是让整条任务失败。
+   */
+  const openBoxSeries = async ({
+    tokenId,
+    tokenName,
+    itemId,
+    boxName,
+    target,
+    paceRef,
+    onProgress,
+  }) => {
+    let left = Math.max(0, target);
+    let opened = 0;
+    let rejected = 0;
+
+    while (left > 0 && !shouldStop.value) {
+      const number = Math.min(10, left);
+      let retryRejected = false;
+      try {
+        await openBoxOnce({ tokenId, tokenName, itemId, number, paceRef });
+        opened += number;
+        left -= number;
+        rejected = 0;
+        onProgress?.(opened);
+      } catch (err) {
+        const msg = err?.message || "";
+        // 400010 物品不足：请求数大于真实库存（原生开箱会直接拒收）
+        // 400122 宝箱数量已发生变化：库存被别处消耗，本批请求与实际不一致
+        if (!/400122|400010|数量已发生变化|物品不足|宝箱数量/.test(msg)) throw err;
+        retryRejected = true;
+        let actual = null;
+        try {
+          actual = await readBoxQuantity(tokenId, itemId);
+        } catch {
+          actual = null;
+        }
+        if (actual === null) throw err;
+        if (actual <= 0) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName} ${boxName} 实际已无可开宝箱，结束该箱子（已开 ${opened} 个）`,
+            type: "info",
+          });
+          break;
+        }
+        if (actual < left) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName} ${boxName} 实际剩余 ${actual} 个（计划 ${left}），按实际数量继续`,
+            type: "warning",
+          });
+          left = actual;
+          rejected = 0;
+        } else {
+          rejected += 1;
+          if (rejected >= 2) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${tokenName} ${boxName} 连续被拒（400122），跳过该箱子（已开 ${opened} 个）`,
+              type: "warning",
+            });
+            break;
+          }
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName} ${boxName} 开箱被拒（400122），稍后重试本批`,
+            type: "warning",
+          });
+        }
+      }
+      await new Promise((r) =>
+        setTimeout(r, retryRejected ? Math.max(1000, paceRef?.ms || 0) : paceRef?.ms || 800),
+      );
+    }
+
+    return opened;
+  };
+
   const normalizeRedeemCodes = (codes) => {
     const rawCodes = Array.isArray(codes)
       ? codes
@@ -1302,8 +1397,6 @@ export function createTasksItem(deps) {
     const totalCount = isScheduledTask
       ? batchSettings.boxCount
       : helperSettings.count;
-    const batches = Math.floor(totalCount / 10);
-    const remainder = totalCount % 10;
 
     selectedTokens.value.forEach((id) => {
       tokenStatus.value[id] = "waiting";
@@ -1332,36 +1425,20 @@ export function createTasksItem(deps) {
 
         const openPace = { ms: Math.max(700, delayConfig?.action || 0) };
 
-        for (let i = 0; i < batches && !shouldStop.value; i++) {
-          await openBoxOnce({
-            tokenId,
-            tokenName: token.name,
-            itemId: boxType,
-            number: 10,
-            paceRef: openPace,
-          });
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 开箱进度: ${(i + 1) * 10}/${totalCount}`,
-            type: "info",
-          });
-          await new Promise((r) => setTimeout(r, openPace.ms));
-        }
-
-        if (remainder > 0 && !shouldStop.value) {
-          await openBoxOnce({
-            tokenId,
-            tokenName: token.name,
-            itemId: boxType,
-            number: remainder,
-            paceRef: openPace,
-          });
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `${token.name} 开箱进度: ${totalCount}/${totalCount}`,
-            type: "info",
-          });
-        }
+        await openBoxSeries({
+          tokenId,
+          tokenName: token.name,
+          itemId: boxType,
+          boxName: boxNames[boxType],
+          target: totalCount,
+          paceRef: openPace,
+          onProgress: (opened) =>
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 开箱进度: ${opened}/${totalCount}`,
+              type: "info",
+            }),
+        });
         await tokenStore.sendMessageWithPromise(
           tokenId,
           "item_batchclaimboxpointreward",
@@ -2206,45 +2283,26 @@ export function createTasksItem(deps) {
           const count = boxToOpen[box.id] || 0;
           if (count <= 0) continue;
 
-          const batches = Math.floor(count / 10);
-          const remainder = count % 10;
-
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `${token.name} 开始开 ${box.name}: ${count} 个`,
             type: "info",
           });
 
-          for (let i = 0; i < batches && !shouldStop.value; i++) {
-            await openBoxOnce({
-              tokenId,
-              tokenName: token.name,
-              itemId: box.id,
-              number: 10,
-              paceRef: openPace,
-            });
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} ${box.name} 开箱进度: ${(i + 1) * 10}/${count}`,
-              type: "info",
-            });
-            await new Promise((r) => setTimeout(r, openPace.ms));
-          }
-
-          if (remainder > 0 && !shouldStop.value) {
-            await openBoxOnce({
-              tokenId,
-              tokenName: token.name,
-              itemId: box.id,
-              number: remainder,
-              paceRef: openPace,
-            });
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} ${box.name} 开箱进度: ${count}/${count}`,
-              type: "info",
-            });
-          }
+          await openBoxSeries({
+            tokenId,
+            tokenName: token.name,
+            itemId: box.id,
+            boxName: box.name,
+            target: count,
+            paceRef: openPace,
+            onProgress: (opened) =>
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} ${box.name} 开箱进度: ${opened}/${count}`,
+                type: "info",
+              }),
+          });
         }
 
         await tokenStore.sendMessage(tokenId, "role_getroleinfo");
