@@ -117,6 +117,38 @@ export function createTasksTower(deps) {
   /**
    * 爬塔
    */
+  /** 服务端限流类错误（操作过快）：不是真的失败，退避后重试即可 */
+  const isRateLimitError = (msg) => /400340|200400|操作过快/.test(msg || "");
+  /** 连接类错误：socket 被服务端断开/踢掉，重连后可以继续 */
+  const isSocketError = (msg) =>
+    /未连接|连接不存在|连接已关闭|连接已断开/.test(msg || "");
+
+  /**
+   * 重连某个账号（socket 被踢之后原地重连，不用重新跑整轮任务）
+   * @returns {Promise<boolean>} 是否重连成功
+   */
+  const reconnectToken = async (tokenId) => {
+    const token = tokens.value.find((t) => t.id === tokenId);
+    if (!token) return false;
+    try {
+      tokenStore.closeWebSocketConnection(tokenId);
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      tokenStore.createWebSocketConnection(tokenId, token.token, token.wsUrl);
+    } catch {
+      return false;
+    }
+    const start = Date.now();
+    while (Date.now() - start < 10000) {
+      if (tokenStore.getWebSocketStatus(tokenId) === "connected") return true;
+      if (shouldStop.value) return false;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return false;
+  };
+
   const climbTower = async () => {
     if (selectedTokens.value.length === 0) return;
 
@@ -199,6 +231,7 @@ export function createTasksTower(deps) {
         let count = 0;
         const MAX_CLIMB = 100;
         let consecutiveFailures = 0;
+        let rateLimitHits = 0; // 本轮连续「操作过快」次数，用于递增退避
 
         while (energy > 0 && count < MAX_CLIMB && !shouldStop.value) {
           try {
@@ -210,6 +243,7 @@ export function createTasksTower(deps) {
             );
             count++;
             consecutiveFailures = 0;
+            rateLimitHits = 0;
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `${token.name} 爬塔第 ${count} 次`,
@@ -241,6 +275,32 @@ export function createTasksTower(deps) {
               }
             }
           } catch (err) {
+            const errMsg = err?.message || "";
+            // 400340「操作过快」：服务端限流，不是真失败。递增退避后重试，不计入连续失败
+            if (isRateLimitError(errMsg)) {
+              rateLimitHits += 1;
+              consecutiveFailures = 0;
+              if (rateLimitHits > 6) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 连续 ${rateLimitHits} 次操作过快，停止爬塔（建议调大任务间隔或降低并发）`,
+                  type: "error",
+                });
+                break;
+              }
+              const waitMs = Math.min(15000, 2500 * rateLimitHits);
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 操作过快（400340），${Math.round(waitMs / 1000)}s 后重试（第 ${rateLimitHits} 次）`,
+                type: "warning",
+              });
+              await new Promise((r) => setTimeout(r, waitMs));
+              if (tokenStore.getWebSocketStatus(tokenId) !== "connected") {
+                await reconnectToken(tokenId);
+              }
+              continue;
+            }
+
             if (err.message && err.message.includes("200400")) {
               addLog({
                 time: new Date().toLocaleTimeString(),
@@ -297,6 +357,25 @@ export function createTasksTower(deps) {
               // 重置连续失败计数，因为这是一个可恢复的错误
               consecutiveFailures = 0;
               continue;
+            }
+
+            // 连接被断开：原地重连，重连成功就继续，不算失败
+            if (isSocketError(errMsg)) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 连接已断开（${errMsg}），正在重连…`,
+                type: "warning",
+              });
+              const reconnected = await reconnectToken(tokenId);
+              if (reconnected) {
+                consecutiveFailures = 0;
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 重连成功，继续爬塔`,
+                  type: "success",
+                });
+                continue;
+              }
             }
 
             consecutiveFailures++;
@@ -469,6 +548,7 @@ export function createTasksTower(deps) {
           weirdTowerMaxClimb?.value ?? weirdTowerMaxClimb,
         );
         let consecutiveFailures = 0;
+        let rateLimitHits = 0;
 
         addLog({
           time: new Date().toLocaleTimeString(),
@@ -575,10 +655,49 @@ export function createTasksTower(deps) {
                   5000,
                 );
               currentEnergy = evotowerinfoRefresh1?.evoTower?.energy || 0;
+              rateLimitHits = 0;
             } catch (e) {
               // 忽略刷新失败
             }
           } catch (err) {
+            const errMsg = err?.message || "";
+            // 400340 操作过快：限流，退避重试，不计入失败
+            if (isRateLimitError(errMsg)) {
+              rateLimitHits += 1;
+              consecutiveFailures = 0;
+              if (rateLimitHits > 6) {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 连续 ${rateLimitHits} 次操作过快，停止爬怪异塔（建议调大间隔或降低并发）`,
+                  type: "error",
+                });
+                break;
+              }
+              const waitMs = Math.min(15000, 2500 * rateLimitHits);
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 操作过快（400340），${Math.round(waitMs / 1000)}s 后重试（第 ${rateLimitHits} 次）`,
+                type: "warning",
+              });
+              await new Promise((r) => setTimeout(r, waitMs));
+              if (tokenStore.getWebSocketStatus(tokenId) !== "connected") {
+                await reconnectToken(tokenId);
+              }
+              continue;
+            }
+
+            if (isSocketError(errMsg)) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 连接已断开（${errMsg}），正在重连…`,
+                type: "warning",
+              });
+              if (await reconnectToken(tokenId)) {
+                consecutiveFailures = 0;
+                continue;
+              }
+            }
+
             consecutiveFailures++;
             addLog({
               time: new Date().toLocaleTimeString(),
