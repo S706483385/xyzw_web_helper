@@ -370,6 +370,7 @@ export function registerDefaultCommands(reg) {
     .register("nmext_claimstarreward")
     .register("nmext_drawturntable", { itemId: 0 })
     .register("dungeon_selecthero")
+    .register("dungeon_useitem", { itemId: 12, heroId: 0 })
     .register("bosstower_gethelprank")
     .register("dungeon_buymerchant")
     // 活动/任务

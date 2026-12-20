@@ -25,6 +25,7 @@ export function createTasksDungeon(deps) {
     addLog,
     message,
     currentRunningTokenId,
+    delayConfig = {},
   } = deps;
 
   /**
@@ -128,6 +129,10 @@ export function createTasksDungeon(deps) {
     const MAX_BATTLES = 500;
     const DEFAULT_HERO_ID = 107; // 默认用吕布，和日常任务的梦境阵容一致
 
+    // 梦境道具（OtherItemConf）：12 普通盐瓶+20%血 / 13 高级盐瓶满血 / 14 麻辣蘸料+50%血+50怒气
+    const DREAM_ITEM = { heal20: 12, healFull: 13, healRage: 14 };
+    const DREAM_ITEM_NAME = { 12: "普通盐瓶", 13: "高级盐瓶", 14: "麻辣蘸料" };
+
     const taskPromises = selectedTokens.value.map(async (tokenId) => {
       if (shouldStop.value) return;
 
@@ -202,18 +207,117 @@ export function createTasksDungeon(deps) {
         let wins = 0;
         let losses = 0;
         let stopReason = "";
+        let itemsUsed = 0;
+
+        // 服务端返回的 dungeon 可能只是局部字段，这里只合并更新的部分，避免把 id/items 覆盖丢
+        const mergeDungeon = (partial) => {
+          if (!partial || typeof partial !== "object") return;
+          for (const key of ["id", "maxId", "activeHeroId", "currMonsterId"]) {
+            if (partial[key] !== undefined) dungeon[key] = partial[key];
+          }
+          if (partial.battleTeam) {
+            dungeon.battleTeam = dungeon.battleTeam || {};
+            for (const [slot, unit] of Object.entries(partial.battleTeam)) {
+              dungeon.battleTeam[slot] = {
+                ...(dungeon.battleTeam[slot] || {}),
+                ...(unit || {}),
+              };
+            }
+          }
+          if (partial.items) {
+            dungeon.items = { ...(dungeon.items || {}), ...partial.items };
+          }
+        };
+
+        const heroState = () => {
+          const team = dungeon?.battleTeam || {};
+          const unit = team["0"] || team[0] || {};
+          const hp = Number(unit.hp ?? 0);
+          const maxHp = Number(unit.initHp ?? 0) || hp || 1;
+          // 服务端局部返回里可能没带 energy（或给 -1 表示不适用），用 null 表示"未知"，避免误判成 0 怒气反复吃道具
+          const energy =
+            unit.energy === undefined ||
+            unit.energy === null ||
+            Number(unit.energy) < 0
+              ? null
+              : Number(unit.energy);
+          return { hp, maxHp, energy, ratio: hp / maxHp };
+        };
+
+        const itemQty = (itemId) => {
+          const entry = dungeon?.items?.[itemId] ?? dungeon?.items?.[String(itemId)];
+          return Number(entry?.quantity ?? entry?.num ?? 0) || 0;
+        };
+
+        const useDreamItem = async (itemId) => {
+          const res = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "dungeon_useitem",
+            { itemId: Number(itemId), heroId },
+            8000,
+          );
+          mergeDungeon(res?.role?.dungeon || res?.dungeon);
+          // 局部返回里被置空的道具要同步成 0
+          if (!dungeon.items) dungeon.items = {};
+          if (dungeon.items[itemId] === null || dungeon.items[String(itemId)] === null) {
+            delete dungeon.items[itemId];
+            delete dungeon.items[String(itemId)];
+          }
+          return res;
+        };
+
+        // 开打前按血量/怒气补道具：优先麻辣蘸料（半血+怒气），其次高级盐瓶、普通盐瓶
+        const topUpBeforeBattle = async () => {
+          let used = 0;
+          while (!shouldStop.value && used < 2) {
+            const { ratio, energy } = heroState();
+            const needHeal = ratio < 0.95;
+            const needRage = energy !== null && energy < 50;
+            let pick = 0;
+            if (itemQty(DREAM_ITEM.healRage) > 0 && (needHeal || needRage)) {
+              pick = DREAM_ITEM.healRage;
+            } else if (itemQty(DREAM_ITEM.healFull) > 0 && ratio < 0.5) {
+              pick = DREAM_ITEM.healFull;
+            } else if (itemQty(DREAM_ITEM.heal20) > 0 && ratio < 0.7) {
+              pick = DREAM_ITEM.heal20;
+            }
+            if (!pick) break;
+
+            const ok = await useDreamItem(pick).then(
+              () => true,
+              (err) => {
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 使用${DREAM_ITEM_NAME[pick]}失败: ${err.message || "未知错误"}`,
+                  type: "warning",
+                });
+                return false;
+              },
+            );
+            if (!ok) break;
+
+            itemsUsed++;
+            used++;
+            const after = heroState();
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 使用${DREAM_ITEM_NAME[pick]}：血量 ${Math.round(after.ratio * 100)}%，怒气 ${after.energy === null ? "未知" : after.energy}`,
+              type: "info",
+            });
+          }
+        };
 
         while (!shouldStop.value && battles < MAX_BATTLES) {
           // 英雄血量归零就没必要再打了
-          const currentHp = Number(
-            dungeon?.battleTeam?.["0"]?.hp ?? dungeon?.battleTeam?.[0]?.hp ?? 1,
-          );
-          if (currentHp <= 0) {
+          const hpNow = heroState().hp;
+          if (hpNow <= 0) {
             stopReason = "出战英雄血量已耗尽";
             break;
           }
 
           try {
+            await topUpBeforeBattle();
+
             const res = await tokenStore.sendMessageWithPromise(
               tokenId,
               "fight_startdungeon",
@@ -224,7 +328,7 @@ export function createTasksDungeon(deps) {
             if (res?.isWin) wins++;
             else losses++;
 
-            dungeon = res?.dungeon || res?.role?.dungeon || dungeon;
+            mergeDungeon(res?.dungeon || res?.role?.dungeon);
 
             if (battles % 10 === 0) {
               addLog({
@@ -263,7 +367,7 @@ export function createTasksDungeon(deps) {
         tokenStatus.value[tokenId] = "completed";
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 梦境自动推关结束: 共 ${battles} 场（胜${wins}/负${losses}），推进到第${endId}层，历史最高 ${endMaxId} 层${stopReason ? `，停止原因：${stopReason}` : ""}`,
+          message: `${token.name} 梦境自动推关结束: 共 ${battles} 场（胜${wins}/负${losses}），推进到第${endId}层，历史最高 ${endMaxId} 层，使用道具 ${itemsUsed} 个${stopReason ? `，停止原因：${stopReason}` : ""}`,
           type: wins > 0 ? "success" : "warning",
         });
       } catch (error) {
