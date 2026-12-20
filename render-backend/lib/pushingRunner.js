@@ -662,6 +662,8 @@ export class PushingRunner {
         }
 
         if (!result.success) {
+          // 被限流：已经退避过，直接下一轮，不占用异常/失败额度
+          if (result.rateLimited) continue;
           // 连接异常（连不上/被踢/超时）连续到上限 → 暂停，等着人工排查
           if (run.consecutiveErrors >= run.options.maxConsecutiveErrors) {
             run.status = "paused";
@@ -704,6 +706,38 @@ export class PushingRunner {
   }
 
   /**
+   * 服务端限流（400340 / 200400「操作过快」）：不是链路故障，也不是打不过，
+   * 单独退避重试，不消耗「连续异常」和「连续战斗失败」的额度。
+   * 顺带说明：这类错误服务端常常顺手踢线，所以先断开，冷却结束后再重连。
+   */
+  #isRateLimit(text) {
+    return /400340|200400|操作过快/.test(text || "");
+  }
+
+  async #handleRateLimit(run, text) {
+    run.rateLimitHits = (run.rateLimitHits || 0) + 1;
+    const waitMs = Math.min(30000, 6000 * run.rateLimitHits);
+    this.#appendLog(
+      run,
+      `操作过快被限流（${text}），${Math.round(waitMs / 1000)}s 后重试（第 ${run.rateLimitHits} 次）`,
+      "warning",
+    );
+    run.lastError = text;
+    this.#disconnect(run);
+    await sleep(waitMs);
+    if (run.stopFlag) return;
+    try {
+      const token = run.rawToken || (await this.#findToken(run.tokenId));
+      if (!token) throw new Error("token 已不存在");
+      await this.#connect(run, token);
+      this.#appendLog(run, "限流冷却结束，已重连继续推关", "success");
+    } catch (error) {
+      run.lastError = sanitizeError(error);
+      this.#appendLog(run, `限流后重连失败：${run.lastError}`, "error");
+    }
+  }
+
+  /**
    * 打一场：
    *   calcleveltime 取时长 → 等待 → fight_level 结算。
    * @returns {Promise<{success?: boolean, stopped?: boolean, error?: string}>} success 表示本场是否胜利，stopped 表示被手动停止
@@ -732,6 +766,11 @@ export class PushingRunner {
     try {
       const response = await client.sendWithPromise("fight_calcleveltime", {}, 15000);
       const body = responseBody(response);
+      const calcCode = String(body.code ?? body.body?.code ?? "");
+      if (/400340|200400/.test(calcCode)) {
+        await this.#handleRateLimit(run, calcCode);
+        return { success: false, rateLimited: true, error: calcCode };
+      }
       battleTime = pickNumber(body.battleTime, body.body?.battleTime) || 0;
       const level = pickNumber(body.currLevel, body.levelId, body.body?.currLevel);
       const bossName = body.bossName || body.body?.bossName || "";
@@ -744,10 +783,15 @@ export class PushingRunner {
         this.#appendLog(run, `BOSS：${bossName}`, "info");
       }
     } catch (error) {
+      run.lastError = sanitizeError(error);
+      // 限流：单独退避，不记失败、不算连续异常
+      if (this.#isRateLimit(run.lastError)) {
+        await this.#handleRateLimit(run, run.lastError);
+        return { success: false, rateLimited: true, error: run.lastError };
+      }
       run.losses += 1;
       run.retries += 1;
       run.consecutiveErrors += 1;
-      run.lastError = sanitizeError(error);
       const hint = /未连接|关闭|closed/i.test(run.lastError)
         ? "（连接被断开：同账号可能正在浏览器或其他客户端在线，请先断开那边）"
         : "";
@@ -804,6 +848,13 @@ export class PushingRunner {
     try {
       const response = await client.sendWithPromise("fight_level", {}, 15000);
       const body = responseBody(response);
+      // 有些限流是通过正常响应里的 code 返回的（不抛错），也要按限流处理
+      const bodyCode = String(body.code ?? body.body?.code ?? "");
+      if (/400340|200400/.test(bodyCode)) {
+        run.battleStartedAt = 0;
+        await this.#handleRateLimit(run, bodyCode);
+        return { success: false, rateLimited: true, error: bodyCode };
+      }
       const success = Boolean(body.success || body.isWin);
       const nextLevel = pickNumber(body.currLevel, body.nextLevel, body.levelId);
       const bossName = body.bossName || body.body?.bossName || body.role?.bossName || "";
@@ -813,6 +864,7 @@ export class PushingRunner {
         run.wins += 1;
         run.retries = 0;
         run.consecutiveErrors = 0;
+        run.rateLimitHits = 0;
         if (nextLevel) run.level = nextLevel;
         else run.level = run.level + 1;
         if (bossName) run.bossName = bossName;
@@ -827,14 +879,20 @@ export class PushingRunner {
       run.battleStartedAt = 0;
       run.losses += 1;
       run.retries += 1;
+      run.rateLimitHits = 0;
       run.lastError = body.code || body.msg || "服务器判定失败";
       this.#appendLog(run, `失败（连续 ${run.retries} 次）：${run.lastError}`, "warning");
       return { success: false, error: run.lastError };
     } catch (error) {
+      run.battleStartedAt = 0;
+      run.lastError = sanitizeError(error);
+      if (this.#isRateLimit(run.lastError)) {
+        await this.#handleRateLimit(run, run.lastError);
+        return { success: false, rateLimited: true, error: run.lastError };
+      }
       run.losses += 1;
       run.retries += 1;
       run.consecutiveErrors += 1;
-      run.lastError = sanitizeError(error);
       this.#appendLog(run, `结算异常（连续 ${run.consecutiveErrors} 次）：${run.lastError}`, "error");
       await this.#maybeReconnect(run);
       return { success: false, error: run.lastError };
