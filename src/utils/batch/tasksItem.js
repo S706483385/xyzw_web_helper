@@ -66,6 +66,42 @@ export function createTasksItem(deps) {
 
   const fishNames = { 1: "普通鱼竿", 2: "黄金鱼竿" };
 
+  /**
+   * 开箱请求：服务端对 item_openbox 有频率限制（400340 操作过快），
+   * 这里统一做"握手间隔 + 限流退避重试"，paceRef 用于在限流后整体放慢节奏。
+   */
+  const OPEN_BOX_MIN_PACE_MS = 500;
+  const openBoxOnce = async ({ tokenId, tokenName, itemId, number, paceRef }) => {
+    const pace = paceRef || { ms: Math.max(OPEN_BOX_MIN_PACE_MS, delayConfig?.action || 0) };
+    const maxAttempts = 6;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "item_openbox",
+          { itemId, number },
+          8000,
+        );
+      } catch (err) {
+        const msg = err?.message || "";
+        const throttled = /400340|操作过快/.test(msg);
+        if (throttled && attempt < maxAttempts) {
+          const wait = 1200 * attempt;
+          pace.ms = Math.min(3000, pace.ms + 400);
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName} 开箱过快被限流（400340），${wait}ms 后重试（第 ${attempt} 次），后续间隔调整为 ${pace.ms}ms`,
+            type: "warning",
+          });
+          await new Promise((r) => setTimeout(r, wait));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error("开箱重试次数已用尽");
+  };
+
   const normalizeRedeemCodes = (codes) => {
     const rawCodes = Array.isArray(codes)
       ? codes
@@ -1207,28 +1243,32 @@ export function createTasksItem(deps) {
 
         await ensureConnection(tokenId);
 
+        const openPace = { ms: Math.max(700, delayConfig?.action || 0) };
+
         for (let i = 0; i < batches && !shouldStop.value; i++) {
-          await tokenStore.sendMessageWithPromise(
+          await openBoxOnce({
             tokenId,
-            "item_openbox",
-            { itemId: boxType, number: 10 },
-            5000,
-          );
+            tokenName: token.name,
+            itemId: boxType,
+            number: 10,
+            paceRef: openPace,
+          });
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `${token.name} 开箱进度: ${(i + 1) * 10}/${totalCount}`,
             type: "info",
           });
-          await new Promise((r) => setTimeout(r, delayConfig.action));
+          await new Promise((r) => setTimeout(r, openPace.ms));
         }
 
         if (remainder > 0 && !shouldStop.value) {
-          await tokenStore.sendMessageWithPromise(
+          await openBoxOnce({
             tokenId,
-            "item_openbox",
-            { itemId: boxType, number: remainder },
-            5000,
-          );
+            tokenName: token.name,
+            itemId: boxType,
+            number: remainder,
+            paceRef: openPace,
+          });
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `${token.name} 开箱进度: ${totalCount}/${totalCount}`,
@@ -2069,6 +2109,10 @@ export function createTasksItem(deps) {
           });
         }
 
+        const openPace = {
+          ms: Math.max(700, delayConfig?.action || 0),
+        };
+
         for (const box of boxPriority) {
           if (shouldStop.value) break;
 
@@ -2085,27 +2129,29 @@ export function createTasksItem(deps) {
           });
 
           for (let i = 0; i < batches && !shouldStop.value; i++) {
-            await tokenStore.sendMessageWithPromise(
+            await openBoxOnce({
               tokenId,
-              "item_openbox",
-              { itemId: box.id, number: 10 },
-              5000,
-            );
+              tokenName: token.name,
+              itemId: box.id,
+              number: 10,
+              paceRef: openPace,
+            });
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `${token.name} ${box.name} 开箱进度: ${(i + 1) * 10}/${count}`,
               type: "info",
             });
-            await new Promise((r) => setTimeout(r, delayConfig.action));
+            await new Promise((r) => setTimeout(r, openPace.ms));
           }
 
           if (remainder > 0 && !shouldStop.value) {
-            await tokenStore.sendMessageWithPromise(
+            await openBoxOnce({
               tokenId,
-              "item_openbox",
-              { itemId: box.id, number: remainder },
-              5000,
-            );
+              tokenName: token.name,
+              itemId: box.id,
+              number: remainder,
+              paceRef: openPace,
+            });
             addLog({
               time: new Date().toLocaleTimeString(),
               message: `${token.name} ${box.name} 开箱进度: ${count}/${count}`,
