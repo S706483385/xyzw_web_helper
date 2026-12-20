@@ -808,6 +808,122 @@ export function createTasksItem(deps) {
   };
 
   /**
+   * 批量领取成就奖励
+   *
+   * 命令：task_claimachievement { achievementType, achievementId }
+   *   - achievementType：成就分类 1~15（对应 role.achievement 的键）
+   *   - achievementId：该分类内成就序号，从 1 递增
+   *   - role.achievement[type].lastClaimId = 该分类已领到的序号
+   *
+   * 领取策略：每个分类从 lastClaimId+1 开始连领，直到
+   *   700010（任务未达成完成条件）或 -10006（该序号不存在）为止，再换下一个分类。
+   * 这两个返回都是"这一类暂时没得领了"，属正常结束，不当失败。
+   */
+  const batchClaimAchievement = async () => {
+    if (selectedTokens.value.length === 0) return;
+
+    isRunning.value = true;
+    shouldStop.value = false;
+
+    selectedTokens.value.forEach((id) => {
+      tokenStatus.value[id] = "waiting";
+    });
+
+    const taskPromises = selectedTokens.value.map(async (tokenId) => {
+      if (shouldStop.value) return;
+      tokenStatus.value[tokenId] = "running";
+      const token = tokens.value.find((t) => t.id === tokenId);
+      const log = (text, type = "info") =>
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token?.name || tokenId}: ${text}`,
+          type,
+        });
+
+      try {
+        log("开始领取成就奖励");
+        await ensureConnection(tokenId);
+
+        const info = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "role_getroleinfo",
+          {},
+          8000,
+        );
+        const achievement = info?.role?.achievement || {};
+        const types = Object.keys(achievement)
+          .map(Number)
+          .filter((n) => Number.isFinite(n))
+          .sort((a, b) => a - b);
+
+        let claimed = 0;
+        let pending = 0;
+
+        for (const type of types) {
+          if (shouldStop.value) break;
+          const lastClaim =
+            achievement[type]?.lastClaimId ??
+            achievement[String(type)]?.lastClaimId ??
+            0;
+
+          for (let id = lastClaim + 1; id <= lastClaim + 30; id++) {
+            if (shouldStop.value) break;
+            try {
+              const res = await tokenStore.sendMessageWithPromise(
+                tokenId,
+                "task_claimachievement",
+                { achievementType: type, achievementId: id },
+                8000,
+              );
+              claimed += 1;
+              const rewards = Array.isArray(res?.reward) ? res.reward : [];
+              const rewardText = rewards
+                .map((r) => {
+                  const num = r?.value ?? r?.num ?? 0;
+                  if (r?.type === 2 || r?.itemId === 0) return `${num} 金币`;
+                  return `道具${r?.itemId}×${num}`;
+                })
+                .join("、");
+              log(
+                `分类 ${type} 第 ${id} 档领取成功${rewardText ? `：${rewardText}` : ""}`,
+                "success",
+              );
+            } catch (err) {
+              const text = String(err?.message || err);
+              const code = bookErrorCode(text);
+              if (code === 700010) {
+                pending += 1; // 这一档还没达成，换下一个分类
+              }
+              break;
+            }
+            await new Promise((r) => setTimeout(r, delayConfig.action));
+          }
+        }
+
+        tokenStatus.value[tokenId] = "completed";
+        log(
+          claimed
+            ? `领取成就完成，共 ${claimed} 档${pending ? `，${pending} 个分类暂无新档位` : ""}`
+            : "没有可领取的成就奖励（各分类均已领到最新档位）",
+          claimed ? "success" : "info",
+        );
+      } catch (error) {
+        console.error(error);
+        tokenStatus.value[tokenId] = "failed";
+        log(`领取成就失败: ${error.message}`, "error");
+      } finally {
+        tokenStore.closeWebSocketConnection(tokenId);
+        releaseConnectionSlot(tokenId);
+      }
+    });
+
+    await Promise.all(taskPromises);
+    isRunning.value = false;
+    currentRunningTokenId.value = null;
+    message.success("批量领取成就奖励结束");
+  };
+
+  /**
    * 领取宝箱积分
    */
   const batchClaimBoxPointReward = async () => {
@@ -2376,6 +2492,7 @@ export function createTasksItem(deps) {
     batchOpenOrangeShards,
     batchOpenRedShards,
     batchClaimBoxPointReward,
+    batchClaimAchievement,
     batchClaimMail,
     batchFish,
     batchRecruit,
