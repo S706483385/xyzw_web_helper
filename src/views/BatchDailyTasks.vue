@@ -5011,6 +5011,9 @@ onMounted(() => {
     });
   });
 
+  // 统一请求保护：限流退避 + 断线重连，对页面上所有批量任务生效
+  installRequestGuard();
+
   // 诊断：URL 带 ?diag=concurrency 时自动跑「并发数压测」（正常使用不带该参数不受影响）
   try {
     const qs = window.location.search || `?${(window.location.hash.split("?")[1] || "")}`;
@@ -6313,6 +6316,113 @@ const getValidGroupTokenIds = (groupId) => {
  */
 
 // 注: pickArenaTargetId, FISH_TARGET, ARENA_TARGET, getTodayStartSec, isTodayAvailable, calculateMonthProgress 已从 @/utils/batch 导入
+
+// =====================
+// 统一请求保护：批量任务的所有游戏命令都走 tokenStore.sendMessageWithPromise，
+// 在这里集中处理「操作过快（400340 / 200400）」和「连接断开」，
+// 这样竞技场、挂机、商店、副本等所有任务都自动获得同样的退避与重连能力。
+// （开箱、竞猜这些自己带自适应节奏的任务不加这一层，避免互相打架）
+// =====================
+const rateLimitState = new Map(); // tokenId -> { hits, until, lastAt }
+let requestGuardInstalled = false;
+
+const installRequestGuard = () => {
+  if (requestGuardInstalled) return;
+  const original = tokenStore.sendMessageWithPromise.bind(tokenStore);
+  const MAX_RATE_RETRY = 3;
+  const MAX_SOCKET_RETRY = 2;
+  const SKIP_GUARD = /^item_openbox$|^apex_/;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const tokenOf = (tokenId) => tokens.value.find((t) => t.id === tokenId);
+  const isRateError = (msg) => /400340|200400|操作过快/.test(msg || "");
+  const isSocketError = (msg) =>
+    /未连接|连接已关闭|连接不存在|连接已断开/.test(msg || "");
+
+  // 断线原地重连（最多等 10 秒）
+  const ensureAlive = async (tokenId) => {
+    if (tokenStore.getWebSocketStatus?.(tokenId) === "connected") return true;
+    const token = tokenOf(tokenId);
+    if (!token) return false;
+    try {
+      tokenStore.closeWebSocketConnection(tokenId);
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      await tokenStore.createWebSocketConnection(tokenId, token.token, token.wsUrl);
+    } catch {
+      return false;
+    }
+    const start = Date.now();
+    while (Date.now() - start < 10000) {
+      if (tokenStore.getWebSocketStatus?.(tokenId) === "connected") return true;
+      await sleep(500);
+    }
+    return false;
+  };
+
+  tokenStore.sendMessageWithPromise = async (
+    tokenId,
+    cmd,
+    params = {},
+    timeout = 8000,
+    ...rest
+  ) => {
+    const rawSend = () => original(tokenId, cmd, params, timeout, ...rest);
+    if (SKIP_GUARD.test(cmd || "")) return rawSend();
+
+    let rateRetry = 0;
+    let socketRetry = 0;
+    while (true) {
+      // 该账号正处于限流冷却期，先等冷却结束
+      const pending = rateLimitState.get(tokenId);
+      if (pending && pending.until > Date.now()) {
+        await sleep(pending.until - Date.now());
+      }
+      try {
+        const res = await rawSend();
+        rateLimitState.delete(tokenId); // 成功一次就清掉限流计数
+        return res;
+      } catch (error) {
+        const msg = error?.message || "";
+        const tokenName = tokenOf(tokenId)?.name || tokenId;
+
+        if (isRateError(msg) && rateRetry < MAX_RATE_RETRY) {
+          rateRetry += 1;
+          const st = rateLimitState.get(tokenId) || { hits: 0, lastAt: 0 };
+          if (Date.now() - (st.lastAt || 0) > 60000) st.hits = 0; // 1 分钟没被限流则重新计数
+          st.hits += 1;
+          st.lastAt = Date.now();
+          const waitMs = Math.min(30000, 4000 * st.hits);
+          st.until = Date.now() + waitMs;
+          rateLimitState.set(tokenId, st);
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName}: ${cmd} 操作过快（限流），${Math.round(waitMs / 1000)}s 后重试（${rateRetry}/${MAX_RATE_RETRY}）`,
+            type: "warning",
+          });
+          // 限流时服务端常常顺手踢线，先确保连接活着
+          await ensureAlive(tokenId);
+          await sleep(waitMs);
+          continue;
+        }
+
+        if (isSocketError(msg) && socketRetry < MAX_SOCKET_RETRY) {
+          socketRetry += 1;
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${tokenName}: 连接已断开，正在重连后重试（${socketRetry}/${MAX_SOCKET_RETRY}）`,
+            type: "warning",
+          });
+          if (await ensureAlive(tokenId)) continue;
+        }
+
+        throw error;
+      }
+    }
+  };
+  requestGuardInstalled = true;
+};
 
 const addLog = (log) => {
   // 添加日志数据到数组
