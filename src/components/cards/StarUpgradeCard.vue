@@ -76,7 +76,7 @@ import { useMessage } from "naive-ui";
 import { computed, ref } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 import { HERO_DICT } from "@/utils/HeroList";
-import { describeBookError, isBookCapped } from "@/utils/bookUpgrade";
+import { describeBookError, isBookCapped, bookErrorCode } from "@/utils/bookUpgrade";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
@@ -281,9 +281,10 @@ const runClaimRewards = async (mod) => {
   }
   try {
     state.value.isRunning = true;
-    for (let i = 1; i <= 10; i++) {
+    let claimed = 0;
+    let lastReward;
+    for (let i = 1; i <= 50; i++) {
       if (state.value.stopRequested) break;
-      let success = true;
       try {
         const res = await tokenStore.sendMessageWithPromise(
           tokenId,
@@ -291,20 +292,36 @@ const runClaimRewards = async (mod) => {
           {},
           8000,
         );
-        const ok =
-          res && (res.code === 0 || res.success === true || res.result === 0);
-        addLog(`领取图鉴奖励第${i}/10次`, ok ? "success" : "error");
-        if (!ok) throw new Error("领取奖励失败");
+        // 成功返回只有 role.book，没有 code/success 字段，不能用 code===0 判定
+        const reward = res?.role?.book?.bookLastReward;
+        if (reward !== undefined) {
+          if (lastReward !== undefined && reward <= lastReward) break;
+          lastReward = reward;
+        }
+        claimed += 1;
         state.value.done++;
+        addLog(
+          `领取图鉴奖励第${i}次成功${reward !== undefined ? `（档位 ${reward}）` : ""}`,
+          "success",
+        );
       } catch (err) {
-        addLog(`领取图鉴奖励第${i}/10次失败，跳过剩余次数`, "error");
-        state.value.done++;
-        success = false;
+        const text = String(err?.message || err);
+        const reason =
+          bookErrorCode(text) === 600020
+            ? "积分未到下一档，没有可领的图鉴奖励"
+            : describeBookError(text);
+        addLog(`领取图鉴奖励结束：${reason}（共 ${claimed} 次）`, "info");
+        break;
       }
       await sleep(mod.delay);
-      if (!success) break;
     }
-    message.success(state.value.stopRequested ? "已停止" : "领取奖励完成");
+    message.success(
+      state.value.stopRequested
+        ? "已停止"
+        : claimed
+          ? `领取奖励完成，共 ${claimed} 次`
+          : "没有可领取的图鉴奖励",
+    );
   } finally {
     state.value.isRunning = false;
   }

@@ -1,5 +1,6 @@
 import { PEACH_TASKS } from "@/utils/PeachTaskIds";
 import {
+  bookErrorCode,
   describeBookError,
   isBookBatchUnsupported,
   isBookCapped,
@@ -720,31 +721,61 @@ export function createTasksItem(deps) {
 
         await ensureConnection(tokenId);
 
-        for (let i = 1; i <= 10; i++) {
+        // 失败原因：老逻辑用 res.code===0 判定成功，但 book_claimpointreward 的成功返回
+        // 只有 { role: { book: { bookLastReward, bookPoint } } }，没有 code/success 字段，
+        // 于是第一次领完就被当成失败 break 掉——这就是「领一次就没后续」的原因。
+        // 现在改为：只要没抛错就算领到，靠 bookLastReward 是否前进判断是否还有下一档；
+        // 600020（不满足领取条件）= 积分没到下一档，正常结束。
+        const readLastReward = (res) => {
+          const book =
+            res?.role?.book || res?.book || res?.role?.data?.book || null;
+          return book && book.bookLastReward !== undefined
+            ? book.bookLastReward
+            : undefined;
+        };
+
+        let claimed = 0;
+        let lastReward;
+        for (let i = 1; i <= 50; i++) {
           if (shouldStop.value) break;
           try {
             const res = await tokenStore.sendMessageWithPromise(
               tokenId,
               "book_claimpointreward",
               {},
-              5000,
+              8000,
             );
-            const ok =
-              res &&
-              (res.code === 0 || res.success === true || res.result === 0);
-
-            if (ok) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 领取图鉴奖励成功`,
-                type: "success",
-              });
-            } else {
-              // 如果领取失败（比如没有奖励可领了），停止尝试
-              throw new Error("领取奖励失败");
+            const reward = readLastReward(res);
+            if (reward !== undefined) {
+              if (lastReward !== undefined && reward <= lastReward) {
+                // 服务端认了请求，但档位没前进，说明确实没有下一档了
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 图鉴奖励档位未变化（${reward}），无更多可领`,
+                  type: "info",
+                });
+                break;
+              }
+              lastReward = reward;
             }
+            claimed += 1;
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 领取图鉴奖励成功（第 ${claimed} 次${reward !== undefined ? `，档位 ${reward}` : ""}）`,
+              type: "success",
+            });
           } catch (err) {
-            // 失败则停止尝试
+            const text = String(err?.message || err);
+            const code = bookErrorCode(text);
+            const reason =
+              code === 600020
+                ? "积分未到下一档，没有可领的图鉴奖励"
+                : describeBookError(text);
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} ${claimed ? "领取结束" : "没有可领取的图鉴奖励"}：${reason}（本次共领 ${claimed} 次）`,
+              type: claimed ? "info" : "info",
+            });
             break;
           }
           await new Promise((r) => setTimeout(r, delayConfig.action));
@@ -753,8 +784,8 @@ export function createTasksItem(deps) {
         tokenStatus.value[tokenId] = "completed";
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} === 领取图鉴奖励完成 ===`,
-          type: "success",
+          message: `${token.name} === 领取图鉴奖励完成，共 ${claimed} 次 ===`,
+          type: claimed ? "success" : "info",
         });
       } catch (error) {
         console.error(error);
