@@ -168,9 +168,9 @@ export function registerDefaultCommands(reg) {
     .register("task_claimdailypoint", { taskId: 1 })
     .register("task_claimdailyreward", { rewardId: 0 })
     .register("task_claimweekreward", { rewardId: 0 })
-    // 成就领取：achievementType=分类 1~15，achievementId=该分类内的成就序号
+    // 成就领取：achievementType 固定 15（任务面板里的“成就”类），achievementId 是成就分类 1~15
     .register("task_claimachievement", {
-      achievementType: 1,
+      achievementType: 15,
       achievementId: 1,
     })
 

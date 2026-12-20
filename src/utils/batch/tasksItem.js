@@ -859,23 +859,38 @@ export function createTasksItem(deps) {
         let claimed = 0;
         let pending = 0;
 
-        for (const type of types) {
-          if (shouldStop.value) break;
-          const lastClaim =
-            achievement[type]?.lastClaimId ??
-            achievement[String(type)]?.lastClaimId ??
-            0;
+        // 实测协议（2026-12-20，用多个账号验证）：
+        //   task_claimachievement { achievementType: 15, achievementId: 分类1~15 }
+        //   - achievementType 固定 15：15 是"成就"这类任务在任务面板里的类型号
+        //   - achievementId 是成就分类（1~15，对应 role.achievement 的键）
+        //     不是"档位序号"！服务端每次只发该分类里当前最早一个可领的档位
+        //   领一次 → 该分类 lastClaimId 前进 1；所以要遍历分类、循环多轮直到某轮全无可领
+        //   - 返回 -10006 = 该分类已无更多档位；700010 = 下一档条件未达成
+        const ACHIEVEMENT_TASK_TYPE = 15;
+        const MAX_PASS = 20;
 
-          for (let id = lastClaim + 1; id <= lastClaim + 30; id++) {
+        const categories = types.length
+          ? types
+          : Array.from({ length: 15 }, (_, i) => i + 1);
+
+        for (let pass = 1; pass <= MAX_PASS; pass++) {
+          if (shouldStop.value) break;
+          let passClaimed = 0;
+
+          for (const cat of categories) {
             if (shouldStop.value) break;
             try {
               const res = await tokenStore.sendMessageWithPromise(
                 tokenId,
                 "task_claimachievement",
-                { achievementType: type, achievementId: id },
+                {
+                  achievementType: ACHIEVEMENT_TASK_TYPE,
+                  achievementId: cat,
+                },
                 8000,
               );
               claimed += 1;
+              passClaimed += 1;
               const rewards = Array.isArray(res?.reward) ? res.reward : [];
               const rewardText = rewards
                 .map((r) => {
@@ -885,26 +900,26 @@ export function createTasksItem(deps) {
                 })
                 .join("、");
               log(
-                `分类 ${type} 第 ${id} 档领取成功${rewardText ? `：${rewardText}` : ""}`,
+                `成就分类 ${cat} 领取成功${rewardText ? `：${rewardText}` : ""}`,
                 "success",
               );
             } catch (err) {
               const text = String(err?.message || err);
               const code = bookErrorCode(text);
-              if (code === 700010) {
-                pending += 1; // 这一档还没达成，换下一个分类
-              }
-              break;
+              if (code === 700010) pending += 1;
+              // 其它（-10006 已无可领档位）直接跳过该分类
             }
             await new Promise((r) => setTimeout(r, delayConfig.action));
           }
+
+          if (!passClaimed) break;
         }
 
         tokenStatus.value[tokenId] = "completed";
         log(
           claimed
-            ? `领取成就完成，共 ${claimed} 档${pending ? `，${pending} 个分类暂无新档位` : ""}`
-            : "没有可领取的成就奖励（各分类均已领到最新档位）",
+            ? `领取成就完成，共领 ${claimed} 档${pending ? `（${pending} 次因条件未达成跳过）` : ""}`
+            : "没有可领取的成就奖励（各分类均已领到最新档位或条件未达成）",
           claimed ? "success" : "info",
         );
       } catch (error) {
