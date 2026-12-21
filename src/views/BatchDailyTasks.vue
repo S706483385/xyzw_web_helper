@@ -3328,6 +3328,7 @@ import { isSameGameValue } from "@/utils/gameValue.js";
 import { attachTokenBins, restoreTokenBins } from "@/utils/tokenBinBackup";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
+import { logInfo } from "@/utils/frontendLog";
 import {
   batchLastActivityAt,
   batchLogs,
@@ -6897,6 +6898,22 @@ onBeforeRouteLeave(() => {
   );
 });
 
+// 每账号结果落盘（写到后端 frontend 日志）：批量跑完后能直接查"哪个账号卡在哪一步"，
+// 不用盯着页面等日志。查法：render-backend/logs/frontend-YYYY-MM-DD.log 搜「批量日常结果」。
+const logRunResult = (tokenId, name, status, detail) => {
+  try {
+    logInfo("批量日常结果", {
+      tokenId,
+      name,
+      status,
+      runLabel: batchRunLabel.value || "批量日常",
+      detail: String(detail || "").slice(0, 300),
+    });
+  } catch (error) {
+    console.warn("结果落盘失败:", error?.message || error);
+  }
+};
+
 const startBatchCore = async () => {
   if (isRunning.value) {
     // 上一轮还在跑（可能是从别的页面/上一次进入本页时启动的批次），别重复开跑抢账号
@@ -6934,6 +6951,7 @@ const startBatchCore = async () => {
       return;
     }
     let ownsSlot = false;
+    let lastIssue = "";
     try {
       addLog({
         time: new Date().toLocaleTimeString(),
@@ -6949,8 +6967,10 @@ const startBatchCore = async () => {
       });
       const result = await runner.run(tokenId, {
         shouldStop: () => shouldStop.value,
-        onLog: (log) =>
-          addLog({ ...log, message: `${token.name}: ${log.message}` }),
+        onLog: (log) => {
+          if (log.type === "error" || log.type === "warning") lastIssue = log.message;
+          addLog({ ...log, message: `${token.name}: ${log.message}` });
+        },
         onProgress: (progress) =>
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -6966,6 +6986,12 @@ const startBatchCore = async () => {
           : `=== ${token.name} 执行完成 ===`,
         type: result.incomplete ? "warning" : "success",
       });
+      logRunResult(
+        tokenId,
+        token.name,
+        tokenStatus.value[tokenId],
+        result.incomplete ? `${result.incomplete} 个步骤待继续；${lastIssue}` : "全部完成",
+      );
     } catch (error) {
       tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";
       addLog({
@@ -6973,6 +6999,7 @@ const startBatchCore = async () => {
         message: `${token.name}: ${error.message}`,
         type: error.interrupted ? "warning" : "error",
       });
+      logRunResult(tokenId, token.name, tokenStatus.value[tokenId], error.message || lastIssue);
     } finally {
       if (ownsSlot) {
         try {
