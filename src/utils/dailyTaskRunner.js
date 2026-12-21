@@ -1013,20 +1013,21 @@ export class DailyTaskRunner {
     const attemptedClaims = new Set();
     const totalTasks = taskList.length;
     this.log(`共有 ${totalTasks} 个步骤；每日任务按本轮服务器详情补差`);
-    // 400340「操作过快」/ 200020「出了点小问题」都是限流类瞬时错误，
-    // 十几二十个账号同时打每日 BOSS 时会集中出现，退避重试即可，不该直接记失败。
+    // 400340「操作过快」是限流类瞬时错误：几十个账号同时打 BOSS 会集中出现，
+    // 退避重试即可。每日BOSS 也重试（07:01 首轮全部账号同时打，必然撞限流），
+    // 只有重试多次仍被拒、且今天已经成功打过至少一场时，才认定是次数用尽。
     const runTaskWithRateLimitRetry = async (task) => {
+      const maxAttempts = task.isDailyBoss ? 4 : 3;
       for (let attempt = 1; ; attempt++) {
         try {
           return await task.execute();
         } catch (error) {
           const message = String(error?.message || "");
-          const retriable =
-            !task.isDailyBoss && /400340|操作过快/.test(message);
-          if (!error.interrupted && retriable && attempt <= 2) {
+          const retriable = /400340|操作过快/.test(message);
+          if (!error.interrupted && retriable && attempt < maxAttempts) {
             const wait = 2000 * attempt + Math.floor(Math.random() * 3000);
             this.log(
-              `${task.name}: 操作过快，${(wait / 1000).toFixed(1)}s 后重试（${attempt}/2）`,
+              `${task.name}: 操作过快，${(wait / 1000).toFixed(1)}s 后重试（${attempt}/${maxAttempts - 1}）`,
               "warning",
             );
             await this.sleep(wait);
@@ -1103,11 +1104,17 @@ export class DailyTaskRunner {
             this.log(`${task.name}: 无需执行（${error.message}）`, "info");
             continue;
           }
-          if (benignCode === "400340" && task.isDailyBoss) {
+          // 每日BOSS 重试后仍是 400340：今天至少已经成功打出去一场，才能认定是
+          // 「今日 3 次已用尽」；一场都没打成功的话说明是真限流，必须让用户看到失败。
+          if (
+            benignCode === "400340" &&
+            task.isDailyBoss &&
+            readDailyBossCount(tokenId, this.taskDay) >= 1
+          ) {
             writeDailyBossCount(tokenId, this.taskDay, DAILY_BOSS_TOTAL);
             summary.skipped++;
             this.log(
-              `${task.name}: 今日每日BOSS 次数已用尽（服务端返回操作过快），跳过`,
+              `${task.name}: 今日每日BOSS 次数已用尽（操作过快），跳过`,
               "info",
             );
             continue;
