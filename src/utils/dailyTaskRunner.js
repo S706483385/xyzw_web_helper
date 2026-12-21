@@ -967,6 +967,28 @@ export class DailyTaskRunner {
     const attemptedClaims = new Set();
     const totalTasks = taskList.length;
     this.log(`共有 ${totalTasks} 个步骤；每日任务按本轮服务器详情补差`);
+    // 400340「操作过快」/ 200020「出了点小问题」都是限流类瞬时错误，
+    // 十几二十个账号同时打每日 BOSS 时会集中出现，退避重试即可，不该直接记失败。
+    const runTaskWithRateLimitRetry = async (task) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await task.execute();
+        } catch (error) {
+          const message = String(error?.message || "");
+          const retriable = /400340|操作过快|200020/.test(message);
+          if (!error.interrupted && retriable && attempt <= 2) {
+            const wait = 2000 * attempt + Math.floor(Math.random() * 3000);
+            this.log(
+              `${task.name}: 操作过快，${(wait / 1000).toFixed(1)}s 后重试（${attempt}/2）`,
+              "warning",
+            );
+            await this.sleep(wait);
+            continue;
+          }
+          throw error;
+        }
+      }
+    };
     let claimsStarted = false;
     try {
       for (let i = 0; i < taskList.length; i++) {
@@ -995,7 +1017,7 @@ export class DailyTaskRunner {
           if (task.claimCondition !== undefined)
             attemptedClaims.add(task.claimCondition);
           this.log(`执行中: ${task.name}`);
-          const result = await task.execute();
+          const result = await runTaskWithRateLimitRetry(task);
           if (
             result === false &&
             this.activeCondition === undefined &&
