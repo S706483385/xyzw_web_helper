@@ -35,6 +35,40 @@ const BENIGN_TASK_CODES = new Set([
   "200020", // 出了点小问题（免费扭蛋次数已用尽时也会返回此码）
 ]);
 
+/**
+ * 每日BOSS 每天只能打 3 次。打完之后服务端对再次调用统一返回
+ * 400340「操作过快，请稍后重试」，重试也过不去 —— 之前把它当失败，
+ * 导致同一天第二次跑批量时所有账号都卡在「每日BOSS 1/3」永远 pending。
+ * 这里按 token + 服务器 dailyTime 记录已打次数，打完就不再发起请求。
+ */
+const DAILY_BOSS_TOTAL = 3;
+const dailyBossStorageKey = (tokenId) => `daily-boss-count:${tokenId}`;
+const readDailyBossCount = (tokenId, taskDay) => {
+  try {
+    const raw = localStorage.getItem(dailyBossStorageKey(tokenId));
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    if (parsed?.day !== taskDay) return 0;
+    const count = Number(parsed.count) || 0;
+    return Math.min(Math.max(count, 0), DAILY_BOSS_TOTAL);
+  } catch {
+    return 0;
+  }
+};
+const writeDailyBossCount = (tokenId, taskDay, count) => {
+  try {
+    localStorage.setItem(
+      dailyBossStorageKey(tokenId),
+      JSON.stringify({
+        day: taskDay,
+        count: Math.min(Math.max(count, 0), DAILY_BOSS_TOTAL),
+      }),
+    );
+  } catch {
+    // localStorage 不可用时只是失去记忆，不影响本轮执行
+  }
+};
+
 const getTodayBossId = (dailyTime) => {
   const DAY_BOSS_MAP = [9904, 9905, 9901, 9902, 9903, 9904, 9905]; // 周日~周六
   const dayOfWeek = new Date((dailyTime + 8 * 60 * 60) * 1000).getUTCDay();
@@ -699,9 +733,17 @@ export class DailyTaskRunner {
           "BOSS阵容",
         ),
     });
-    for (let i = 0; i < 3; i++) {
+    const bossDoneToday = readDailyBossCount(tokenId, roleData.dailyTask.dailyTime);
+    if (bossDoneToday >= DAILY_BOSS_TOTAL) {
+      this.log(
+        `每日BOSS: 今日 ${DAILY_BOSS_TOTAL} 次已打完，跳过（再打会被服务端判操作过快）`,
+        "info",
+      );
+    }
+    for (let i = bossDoneToday; i < DAILY_BOSS_TOTAL; i++) {
       taskList.push({
-        name: `每日BOSS ${i + 1}/3`,
+        name: `每日BOSS ${i + 1}/${DAILY_BOSS_TOTAL}`,
+        isDailyBoss: true,
         execute: () =>
           this.executeGameCommand(
             tokenId,
@@ -712,7 +754,6 @@ export class DailyTaskRunner {
           ),
       });
     }
-
     // 4. 固定奖励
     const fixedRewards = [
       ...(Object.values(roleData.signInReward ?? {}).some(
@@ -976,7 +1017,8 @@ export class DailyTaskRunner {
           return await task.execute();
         } catch (error) {
           const message = String(error?.message || "");
-          const retriable = /400340|操作过快/.test(message);
+          const retriable =
+            !task.isDailyBoss && /400340|操作过快/.test(message);
           if (!error.interrupted && retriable && attempt <= 2) {
             const wait = 2000 * attempt + Math.floor(Math.random() * 3000);
             this.log(
@@ -1027,7 +1069,16 @@ export class DailyTaskRunner {
             summary.deferred++;
             supplementalIncomplete++;
             if (pendingStepNames.length < 40) pendingStepNames.push(task.name);
-          } else summary.completed++;
+          } else {
+            summary.completed++;
+            if (task.isDailyBoss) {
+              writeDailyBossCount(
+                tokenId,
+                this.taskDay,
+                readDailyBossCount(tokenId, this.taskDay) + 1,
+              );
+            }
+          }
           this.log(
             `${task.name}: ${result === false && !task.checkOnly ? "待继续" : task.condition !== undefined || task.claimCondition !== undefined ? "已执行，等待集中核对服务器状态" : "已处理"}`,
             "info",
@@ -1041,6 +1092,15 @@ export class DailyTaskRunner {
           if (benignCode && BENIGN_TASK_CODES.has(benignCode)) {
             summary.skipped++;
             this.log(`${task.name}: 无需执行（${error.message}）`, "info");
+            continue;
+          }
+          if (benignCode === "400340" && task.isDailyBoss) {
+            writeDailyBossCount(tokenId, this.taskDay, DAILY_BOSS_TOTAL);
+            summary.skipped++;
+            this.log(
+              `${task.name}: 今日每日BOSS 次数已用尽（服务端返回操作过快），跳过`,
+              "info",
+            );
             continue;
           }
           summary.failed++;
