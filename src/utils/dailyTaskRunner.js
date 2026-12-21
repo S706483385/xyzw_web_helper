@@ -32,6 +32,7 @@ const BENIGN_TASK_CODES = new Set([
   "3500020", // 没有可领取的奖励（通行证）
   "2300070", // 未加入俱乐部（军团 BOSS / 俱乐部签到）
   "400000", // 物品不存在 / 已用完（免费扭蛋等）
+  "200020", // 出了点小问题（免费扭蛋次数已用尽时也会返回此码）
 ]);
 
 const getTodayBossId = (dailyTime) => {
@@ -975,7 +976,7 @@ export class DailyTaskRunner {
           return await task.execute();
         } catch (error) {
           const message = String(error?.message || "");
-          const retriable = /400340|操作过快|200020/.test(message);
+          const retriable = /400340|操作过快/.test(message);
           if (!error.interrupted && retriable && attempt <= 2) {
             const wait = 2000 * attempt + Math.floor(Math.random() * 3000);
             this.log(
