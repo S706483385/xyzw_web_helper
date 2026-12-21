@@ -601,14 +601,14 @@ export class DailyTaskRunner {
             return false;
           }
 
-          // 计划场次：补满 3 场免费；若今天免费已打满但任务条件还差，则补 1 场
-          let plannedFights = Math.max(
+          // 计划场次：只补当日剩余的免费场次，不再为凑任务条件额外打付费场
+          // （付费场会消耗元宝/挑战券，用户明确要求只用免费的）
+          const plannedFights = Math.max(
             ARENA_DAILY_FREE - getArenaUsedToday(),
             0,
           );
-          if (plannedFights === 0 && !isTaskCompleted(13)) plannedFights = 1;
           if (plannedFights === 0) {
-            this.log("今日竞技场免费次数已用完，跳过", "info");
+            this.log("今日竞技场免费次数已用完，跳过（不使用付费场次）", "info");
             return true;
           }
 
