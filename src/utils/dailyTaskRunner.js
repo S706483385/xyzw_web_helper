@@ -837,10 +837,14 @@ export class DailyTaskRunner {
     }
 
     // 5. 免费活动
+    // 免费钓鱼只有「最后使用时间」这一个服务器字段，没有当日已用次数，
+    // 所以这里仍然列 3 次，但整组标记 quotaGroup：一旦某次被服务端拒绝就停掉整组，
+    // 剩下的按「无需执行」计，不再逐条报错（手动钓过 1 次、活动期次数变化都能兜住）。
     if (isTodayAvailable(statistics["artifact:normal:lottery:time"])) {
       for (let i = 0; i < 3; i++) {
         taskList.push({
           name: `免费钓鱼 ${i + 1}/3`,
+          quotaGroup: "freeFishing",
           execute: () =>
             this.executeGameCommand(
               tokenId,
@@ -1033,11 +1037,16 @@ export class DailyTaskRunner {
       }
     };
     let claimsStarted = false;
+    const exhaustedQuotaGroups = new Set();
     try {
       for (let i = 0; i < taskList.length; i++) {
         this.throwIfInterrupted(tokenId);
         const task = taskList[i];
         this.activeCondition = task.condition ?? task.claimCondition;
+        if (task.quotaGroup && exhaustedQuotaGroups.has(task.quotaGroup)) {
+          summary.skipped++;
+          continue;
+        }
         try {
           if (task.claimCondition !== undefined && !claimsStarted) {
             if (this.roleStateDirty) await this.refreshServerRole(tokenId);
@@ -1099,6 +1108,17 @@ export class DailyTaskRunner {
             summary.skipped++;
             this.log(
               `${task.name}: 今日每日BOSS 次数已用尽（服务端返回操作过快），跳过`,
+              "info",
+            );
+            continue;
+          }
+          // 没有服务器计数字段可查的重复类步骤（目前是免费钓鱼）：
+          // 第一次被拒就说明今日次数已尽，整组按无需执行处理。
+          if (task.quotaGroup && benignCode) {
+            exhaustedQuotaGroups.add(task.quotaGroup);
+            summary.skipped++;
+            this.log(
+              `${task.name}: 今日次数已用尽，跳过本组剩余步骤（${error.message}）`,
               "info",
             );
             continue;
