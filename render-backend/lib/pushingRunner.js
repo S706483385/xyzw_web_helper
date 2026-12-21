@@ -642,6 +642,9 @@ export class PushingRunner {
   /** 主循环 */
   async #runLoop(run, token) {
     try {
+      // 批量任务正在占用账号时不要先连上去抢会话，等它结束
+      if (this.#pausedByBatch()) await this.#waitWhilePaused(run);
+      if (run.stopFlag) return;
       await this.#connect(run, token);
       run.status = "running";
       this.#appendLog(run, `当前关卡 ${run.level || "未知"}，开始推关`, "info");
@@ -752,8 +755,13 @@ export class PushingRunner {
         if (!token) throw new Error("token 已不存在");
         await this.#connect(run, token);
       } catch (error) {
-        run.consecutiveErrors += 1;
         run.lastError = sanitizeError(error);
+        if (this.#pausedByBatch()) {
+          // 批量任务正在用这个账号，断开是预期的，不算异常也不是战斗失败
+          this.#appendLog(run, `建链被批量任务占用打断：${run.lastError}（恢复后继续）`, "warning");
+          return { success: false, error: run.lastError };
+        }
+        run.consecutiveErrors += 1;
         this.#appendLog(
           run,
           `重连失败（连续异常 ${run.consecutiveErrors} 次）：${run.lastError}`,
@@ -791,6 +799,11 @@ export class PushingRunner {
       if (this.#isRateLimit(run.lastError)) {
         await this.#handleRateLimit(run, run.lastError);
         return { success: false, rateLimited: true, error: run.lastError };
+      }
+      if (this.#pausedByBatch()) {
+        // 批量任务占用期间被踢线是预期的：不记失败、不计连续异常，恢复后继续
+        this.#appendLog(run, `批量任务占用中，本场跳过：${run.lastError}`, "warning");
+        return { success: false, error: run.lastError };
       }
       run.losses += 1;
       run.retries += 1;
@@ -893,6 +906,11 @@ export class PushingRunner {
         await this.#handleRateLimit(run, run.lastError);
         return { success: false, rateLimited: true, error: run.lastError };
       }
+      if (this.#pausedByBatch()) {
+        // 战斗中会话被批量任务收走：不算失败、不计异常，恢复后重新开打
+        this.#appendLog(run, `批量任务占用中，本场作废：${run.lastError}`, "warning");
+        return { success: false, error: run.lastError };
+      }
       run.losses += 1;
       run.retries += 1;
       run.consecutiveErrors += 1;
@@ -902,10 +920,17 @@ export class PushingRunner {
     }
   }
 
+  /** 当前是否因为「批量任务占用账号」而被暂停 */
+  #pausedByBatch() {
+    return Boolean(this.getPauseState().paused);
+  }
+
   /** 连续异常到阈值就重连一次（接近上限时不再折腾，直接让主循环暂停） */
   async #maybeReconnect(run) {
     if (run.consecutiveErrors < RECONNECT_AFTER_ERRORS) return;
     if (run.consecutiveErrors >= run.options.maxConsecutiveErrors) return;
+    // 批量任务占用期间绝不重连：否则刚让出的会话又被抢回去，批量任务直接失败
+    if (this.#pausedByBatch()) return;
     this.#appendLog(run, `连续异常 ${run.consecutiveErrors} 次，尝试重连`, "warning");
     this.#disconnect(run);
     try {
