@@ -19,6 +19,21 @@ const taskLabels = {
   14: "收获盐罐",
 };
 
+/**
+ * 这些错误码表示「今天已经领过 / 条件不满足 / 没买月卡 / 未加入俱乐部」，
+ * 属于正常的业务拒绝，说明这个步骤无需执行，不能算失败。
+ * 否则每个账号每轮都会挂 6~10 个"步骤待继续"，看起来像日常没做完。
+ */
+const BENIGN_TASK_CODES = new Set([
+  "1000020", // 今天已经领取过奖励了（每日礼包）
+  "1400010", // 没有购买该月卡，不能领取每日奖励
+  "12000116", // 今日已领取免费奖励（珍宝阁）
+  "3300060", // 扫荡条件不满足（灯神）
+  "3500020", // 没有可领取的奖励（通行证）
+  "2300070", // 未加入俱乐部（军团 BOSS / 俱乐部签到）
+  "400000", // 物品不存在 / 已用完（免费扭蛋等）
+]);
+
 const getTodayBossId = (dailyTime) => {
   const DAY_BOSS_MAP = [9904, 9905, 9901, 9902, 9903, 9904, 9905]; // 周日~周六
   const dayOfWeek = new Date((dailyTime + 8 * 60 * 60) * 1000).getUTCDay();
@@ -997,6 +1012,14 @@ export class DailyTaskRunner {
           await this.sleep(this.delaySettings.taskDelay);
         } catch (error) {
           if (error.interrupted) throw error;
+          // 这些返回是「今天已经领过 / 条件不满足 / 没买月卡」之类的正常业务结果，
+          // 不该算失败，否则每个账号永远挂着 6~10 个"待继续"，看着像日常没做完。
+          const benignCode = String(error.message || "").match(/服务器错误:\s*(\d+)/)?.[1];
+          if (benignCode && BENIGN_TASK_CODES.has(benignCode)) {
+            summary.skipped++;
+            this.log(`${task.name}: 无需执行（${error.message}）`, "info");
+            continue;
+          }
           summary.failed++;
           if (this.activeCondition === undefined) supplementalIncomplete++;
           if (failedStepNames.length < 40)

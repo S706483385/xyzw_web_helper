@@ -7010,7 +7010,8 @@ const startBatchCore = async () => {
           // 会话被服务器断开（多端/多账号抢连）不该直接判死：退避后自动重试一次
           const message = String(error?.message || "");
           const retriable =
-            error?.interrupted || /WebSocket (连接已关闭|已断开)|连接已关闭/.test(message);
+            error?.interrupted ||
+            /WebSocket (连接已关闭|已断开)|连接已关闭|请求超时/.test(message);
           if (retriable && attempt < 1 && !shouldStop.value) {
             attempt += 1;
             const waitMs = 4000 + Math.floor(Math.random() * 6000);
