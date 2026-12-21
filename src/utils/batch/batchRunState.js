@@ -39,6 +39,23 @@ export function markBatchActivity() {
   batchLastActivityAt.value = Date.now();
 }
 
+/**
+ * 全局「建链节流」：同一时刻只允许按最小间隔逐条建链。
+ * 24 个账号同秒抢连会被服务端当成异常流量批量踢线，表现出来就是
+ * 「WebSocket 连接已关闭 / 登录异常 200350」，进而整轮日常大半失败。
+ */
+let connectGate = Promise.resolve();
+let lastConnectAt = 0;
+
+export function throttleConnect(minIntervalMs = 800) {
+  connectGate = connectGate.then(async () => {
+    const wait = lastConnectAt + minIntervalMs - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastConnectAt = Date.now();
+  });
+  return connectGate;
+}
+
 /** 上一次批次是否已经死掉（页面崩溃/关闭导致 isRunning 卡住），超时后放行 */
 export function releaseStaleBatchRun(timeoutMs = 15 * 60 * 1000) {
   if (!batchRunActive.value) return false;

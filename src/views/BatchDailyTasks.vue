@@ -3341,6 +3341,7 @@ import {
   pushBatchLog,
   releaseStaleBatchRun,
   resetBatchLogs,
+  throttleConnect,
 } from "@/utils/batch/batchRunState";
 
 // Initialize token store, message service, and task runner
@@ -6581,6 +6582,8 @@ const ensureConnection = async (
       type: "info",
     });
 
+    // 建链排队：避免多个账号同秒抢连被服务端批量踢线
+    await throttleConnect(batchSettings.connectInterval || 800);
     tokenStore.createWebSocketConnection(
       tokenId,
       latestToken.token,
@@ -6605,6 +6608,7 @@ const ensureConnection = async (
       });
 
       const refreshedToken = tokens.value.find((t) => t.id === tokenId);
+      await throttleConnect(batchSettings.connectInterval || 800);
       tokenStore.createWebSocketConnection(
         tokenId,
         refreshedToken.token,
@@ -6988,7 +6992,10 @@ const startBatchCore = async () => {
           break;
         } catch (error) {
           // 会话被服务器断开（多端/多账号抢连）不该直接判死：退避后自动重试一次
-          if (error?.interrupted && attempt < 1 && !shouldStop.value) {
+          const message = String(error?.message || "");
+          const retriable =
+            error?.interrupted || /WebSocket (连接已关闭|已断开)|连接已关闭/.test(message);
+          if (retriable && attempt < 1 && !shouldStop.value) {
             attempt += 1;
             const waitMs = 4000 + Math.floor(Math.random() * 6000);
             addLog({
@@ -7019,7 +7026,9 @@ const startBatchCore = async () => {
         tokenId,
         token.name,
         tokenStatus.value[tokenId],
-        result.incomplete ? `${result.incomplete} 个步骤待继续；${lastIssue}` : "全部完成",
+        result.incomplete
+          ? `${result.incomplete} 个步骤待继续；未完成=${result.pendingDetails || "-"}；待领=${result.claimableDetails || "-"}；${lastIssue}`
+          : "全部完成",
       );
     } catch (error) {
       tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";

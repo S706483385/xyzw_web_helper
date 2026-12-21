@@ -1048,6 +1048,15 @@ export class DailyTaskRunner {
     summary.remainingTasks = serverTasks.filter(
       (task) => task.status === "pending",
     ).length;
+    // 明细落盘用：哪些任务没做完（条件 id + 进度/目标），以及哪些奖励待领
+    summary.pendingDetails = serverTasks
+      .filter((task) => task.status === "pending")
+      .map((task) => `${task.condition}:${task.progress}/${task.required}`)
+      .join(",");
+    summary.claimableDetails = serverTasks
+      .filter((task) => task.status === "claimable")
+      .map((task) => String(task.condition))
+      .join(",");
     summary.unclaimedTasks = serverTasks.filter(
       (task) => task.status === "claimable",
     ).length;
