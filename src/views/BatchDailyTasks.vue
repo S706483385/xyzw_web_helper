@@ -6952,12 +6952,7 @@ const startBatchCore = async () => {
     }
     let ownsSlot = false;
     let lastIssue = "";
-    try {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 开始执行: ${token.name} ===`,
-        type: "info",
-      });
+    const runOnce = async () => {
       await ensureConnection(tokenId, 2, (owned) => {
         ownsSlot = owned;
       });
@@ -6965,7 +6960,7 @@ const startBatchCore = async () => {
         commandDelay: batchSettings.commandDelay,
         taskDelay: batchSettings.taskDelay,
       });
-      const result = await runner.run(tokenId, {
+      return runner.run(tokenId, {
         shouldStop: () => shouldStop.value,
         onLog: (log) => {
           if (log.type === "error" || log.type === "warning") lastIssue = log.message;
@@ -6978,6 +6973,40 @@ const startBatchCore = async () => {
             type: "info",
           }),
       });
+    };
+    try {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `=== 开始执行: ${token.name} ===`,
+        type: "info",
+      });
+      let result;
+      let attempt = 0;
+      while (true) {
+        try {
+          result = await runOnce();
+          break;
+        } catch (error) {
+          // 会话被服务器断开（多端/多账号抢连）不该直接判死：退避后自动重试一次
+          if (error?.interrupted && attempt < 1 && !shouldStop.value) {
+            attempt += 1;
+            const waitMs = 4000 + Math.floor(Math.random() * 6000);
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name}: 连接被断开，${Math.round(waitMs / 1000)}s 后自动重试一次`,
+              type: "warning",
+            });
+            await new Promise((r) => setTimeout(r, waitMs));
+            try {
+              tokenStore.closeWebSocketConnection(tokenId);
+            } catch {
+              /* 关闭失败不影响重试 */
+            }
+            continue;
+          }
+          throw error;
+        }
+      }
       tokenStatus.value[tokenId] = result.incomplete ? "pending" : "completed";
       addLog({
         time: new Date().toLocaleTimeString(),
