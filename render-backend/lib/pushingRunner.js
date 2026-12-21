@@ -648,8 +648,11 @@ export class PushingRunner {
 
       while (!run.stopFlag) {
         // 批量日常在跑时挂起（暂停期间连接已断开，恢复后 #fightOnce 会自动重连）
+        const wasPaused = this.pauseState.paused;
         await this.#waitWhilePaused(run);
         if (run.stopFlag) break;
+        // 刚从暂停恢复：错峰重连，避免几十个账号同一秒抢连被服务端判"操作太快/登录异常"
+        if (wasPaused) await sleep(1000 + Math.floor(Math.random() * 9000));
 
         const result = await this.#fightOnce(run);
         if (result.stopped) break;

@@ -3253,6 +3253,7 @@
 
 <script setup>
 import { Settings } from "@vicons/ionicons5";
+import { onBeforeRouteLeave } from "vue-router";
 
 import { useMessage } from "naive-ui";
 // Import required dependencies
@@ -3327,7 +3328,19 @@ import { isSameGameValue } from "@/utils/gameValue.js";
 import { attachTokenBins, restoreTokenBins } from "@/utils/tokenBinBackup";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
-import { pausePushing, resumePushing } from "@/utils/pushingApi";
+import {
+  batchLastActivityAt,
+  batchLogs,
+  batchRunActive,
+  batchRunLabel,
+  batchRunStartedAt,
+  batchScheduledDepth,
+  batchShouldStop,
+  batchTokenStatus,
+  pushBatchLog,
+  releaseStaleBatchRun,
+  resetBatchLogs,
+} from "@/utils/batch/batchRunState";
 
 // Initialize token store, message service, and task runner
 const tokenStore = useTokenStore();
@@ -3562,65 +3575,19 @@ const warGuessActivityTip = computed(() => {
 });
 
 const selectedTokens = ref([]);
-const tokenStatus = ref({}); // { tokenId: 'waiting' | 'running' | 'completed' | 'failed' }
-const isRunning = ref(false);
-const shouldStop = ref(false);
 
 // =====================
-// 与主线后台推关互斥
-// 批量日常（手动或定时任务）在跑时，让后台推关暂停并断开连接，
-// 把游戏会话让出来；批量任务结束后再恢复推关。
+// 与主线后台推关互斥 + 跨路由存续的运行状态
+// 批量日常（手动或定时任务）在跑时，让后台推关暂停并断开连接，把游戏会话让出来；
+// 批量任务结束后再恢复推关。
+// 这些状态放在 batchRunState 模块里：页面切走被卸载后，批次仍在跑也不会丢进度、
+// 回来还能看到日志，而且不会因为 isRunning 被重置而重复开跑。
 // =====================
-const scheduledExecDepth = ref(0); // 定时任务整轮执行的嵌套计数（子任务之间 isRunning 会闪断）
-const pushingPausedByBatch = ref(false); // 当前是否是本页暂停了推关
-let pushingResumeTimer = null;
-
-const pausePushingForBatch = async (reason) => {
-  if (pushingPausedByBatch.value) return;
-  try {
-    await pausePushing(reason);
-    pushingPausedByBatch.value = true;
-  } catch (error) {
-    // 后端没起 / 没开推关时也会失败，静默处理，不影响批量任务
-    console.warn("暂停后台推关失败:", error?.message || error);
-  }
-};
-
-const resumePushingAfterBatch = async () => {
-  if (!pushingPausedByBatch.value) return;
-  pushingPausedByBatch.value = false;
-  try {
-    await resumePushing("批量任务结束");
-  } catch (error) {
-    console.warn("恢复后台推关失败:", error?.message || error);
-  }
-};
-
-// 批量任务忙不忙：正在跑任务，或整轮定时任务还没跑完
-const batchBusyForPushing = computed(
-  () => isRunning.value || scheduledExecDepth.value > 0,
-);
-
-watch(batchBusyForPushing, (busy) => {
-  if (busy) {
-    // 子任务之间可能短暂 isRunning=false，先取消待恢复
-    if (pushingResumeTimer) {
-      clearTimeout(pushingResumeTimer);
-      pushingResumeTimer = null;
-    }
-    pausePushingForBatch(
-      scheduledExecDepth.value > 0 ? "批量日常定时任务运行中" : "批量日常任务运行中",
-    );
-    return;
-  }
-  if (!pushingPausedByBatch.value) return;
-  // 延迟恢复：等任务真的结束、连接都关掉再让推关重新连
-  if (pushingResumeTimer) clearTimeout(pushingResumeTimer);
-  pushingResumeTimer = setTimeout(() => {
-    pushingResumeTimer = null;
-    if (!batchBusyForPushing.value) resumePushingAfterBatch();
-  }, 10000);
-});
+const isRunning = batchRunActive;
+const shouldStop = batchShouldStop;
+const tokenStatus = batchTokenStatus;
+const scheduledExecDepth = batchScheduledDepth;
+// 暂停/恢复推关的 watch 在 batchRunState 模块内注册（模块作用域不会被卸载）。
 
 // =====================
 // Token分组管理状态
@@ -5017,6 +4984,21 @@ const handleTokenRefreshWaiting = (data) => {
 
 // Debug: Log initial state when component mounts
 onMounted(() => {
+  // 页面切走会卸载组件，但批次可能还在跑：先判断是否有"卡住的旧批次"（超过 15 分钟没有任何日志）
+  if (releaseStaleBatchRun()) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "检测到上一轮批量任务已无响应，已放行（可重新开始）",
+      type: "warning",
+    });
+  } else if (isRunning.value || scheduledExecDepth.value > 0) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "批量任务仍在运行中（离开页面不会中断），请等待本轮结束后再开始新批次",
+      type: "warning",
+    });
+  }
+
   // Start the task scheduler after all functions are initialized
   scheduleTaskExecution();
   // Start countdown timer
@@ -6119,7 +6101,8 @@ const saveTaskTemplate = () => {
 
 const currentRunningTokenId = ref(null);
 const currentProgress = ref(0);
-const logs = ref([]);
+// 日志放在 batchRunState 里：页面切走再回来仍能看到这一轮跑到哪、哪些账号失败
+const logs = batchLogs;
 const logContainer = ref(null);
 const autoScrollLog = ref(true);
 const filterErrorsOnly = ref(false);
@@ -6451,8 +6434,8 @@ const installRequestGuard = () => {
 };
 
 const addLog = (log) => {
-  // 添加日志数据到数组
-  logs.value.push(log);
+  // 添加日志数据到数组（跨路由共享的日志池，回到页面还能看到本轮的记录）
+  pushBatchLog(log);
 
   // 限制logs数组大小，防止内存占用过大
   const maxLogEntries = batchSettings.maxLogEntries || 1000;
@@ -6516,7 +6499,7 @@ const copyLogs = () => {
 };
 
 const clearLogs = () => {
-  logs.value = [];
+  resetBatchLogs();
   message.success("日志已清空");
 };
 
@@ -6905,11 +6888,27 @@ const closeOnlineGamesForRun = async (tokenIds, runLabel) => {
   return closed;
 };
 
+// 批次运行中切走页面：只提示、不强制阻止。批次会在后台继续跑，
+// 进度和日志都在 batchRunState 里保留，回来还能看到"哪些账号失败了"。
+onBeforeRouteLeave(() => {
+  if (!(isRunning.value || scheduledExecDepth.value > 0)) return true;
+  return window.confirm(
+    "批量任务正在运行：离开页面不会中断，任务会在后台继续执行，日志会保留，回来可以继续查看。\n\n确定离开？",
+  );
+});
+
 const startBatchCore = async () => {
-  if (isRunning.value || selectedTokens.value.length === 0) return;
+  if (isRunning.value) {
+    // 上一轮还在跑（可能是从别的页面/上一次进入本页时启动的批次），别重复开跑抢账号
+    message.warning("已有批量任务在运行，请等待本轮结束后再开始");
+    return;
+  }
+  if (selectedTokens.value.length === 0) return;
 
   isRunning.value = true;
   shouldStop.value = false;
+  batchRunStartedAt.value = Date.now();
+  batchRunLabel.value = "批量日常";
 
   // Reset status
   selectedTokens.value.forEach((id) => {
