@@ -56,6 +56,20 @@ export function throttleConnect(minIntervalMs = 800) {
   return connectGate;
 }
 
+/**
+ * 主动让后台推关退出并等一小段冷却时间。
+ * 推关刚断开时，服务端还认着那些会话，批量立刻建链会被当成「重复登录」直接踢掉，
+ * 表现就是「WebSocket 连接已关闭」。等几秒让服务端把旧会话清掉再连。
+ */
+export async function ensurePushingPaused(cooldownMs = 6000) {
+  const already = pushingPausedByBatch.value;
+  await pausePushingForBatch("批量日常任务运行中");
+  if (!already && cooldownMs > 0) {
+    await new Promise((r) => setTimeout(r, cooldownMs));
+  }
+  return already;
+}
+
 /** 上一次批次是否已经死掉（页面崩溃/关闭导致 isRunning 卡住），超时后放行 */
 export function releaseStaleBatchRun(timeoutMs = 15 * 60 * 1000) {
   if (!batchRunActive.value) return false;

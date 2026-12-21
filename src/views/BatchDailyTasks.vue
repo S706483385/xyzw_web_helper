@@ -3338,6 +3338,7 @@ import {
   batchScheduledDepth,
   batchShouldStop,
   batchTokenStatus,
+  ensurePushingPaused,
   pushBatchLog,
   releaseStaleBatchRun,
   resetBatchLogs,
@@ -5303,6 +5304,9 @@ const executeScheduledTask = async (task, options = {}) => {
     // Always use the latest selectedTokens from the task that exist in current tokens.value
     selectedTokens.value = [...availableTokens];
 
+    // 定时任务优先于推关：让推关退出并等旧会话过期，避免第一批建链被判重复登录
+    await ensurePushingPaused(batchSettings.pushingCooldown ?? 6000);
+
     // 定时任务优先于在线游戏：先把这些账号的游戏窗口关掉
     await closeOnlineGamesForRun(availableTokens, `定时任务 ${task.name}`);
 
@@ -6930,6 +6934,18 @@ const startBatchCore = async () => {
   shouldStop.value = false;
   batchRunStartedAt.value = Date.now();
   batchRunLabel.value = "批量日常";
+
+  // 先让后台推关退出，并等旧会话在服务端过期，否则第一批建链会被判重复登录直接踢掉
+  const pushingAlreadyPaused = await ensurePushingPaused(
+    batchSettings.pushingCooldown ?? 6000,
+  );
+  if (!pushingAlreadyPaused) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `已让后台推关退出，等待 ${Math.round((batchSettings.pushingCooldown ?? 6000) / 1000)}s 让服务端释放旧会话后再建链`,
+      type: "info",
+    });
+  }
 
   // Reset status
   selectedTokens.value.forEach((id) => {
