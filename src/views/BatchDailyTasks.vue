@@ -6915,7 +6915,7 @@ const logRunResult = (tokenId, name, status, detail) => {
       name,
       status,
       runLabel: batchRunLabel.value || "批量日常",
-      detail: String(detail || "").slice(0, 300),
+      detail: String(detail || "").slice(0, 900),
     });
   } catch (error) {
     console.warn("结果落盘失败:", error?.message || error);
@@ -7043,7 +7043,7 @@ const startBatchCore = async () => {
         token.name,
         tokenStatus.value[tokenId],
         result.incomplete
-          ? `${result.incomplete} 个步骤待继续；未完成=${result.pendingDetails || "-"}；待领=${result.claimableDetails || "-"}；${lastIssue}`
+          ? `${result.incomplete} 个步骤待继续；未完成=${result.pendingDetails || "-"}；待领=${result.claimableDetails || "-"}；积分奖励未领=${result.rewardGap ?? "-"}；补充待继续=[${result.pendingSteps || "-"}]；补充失败=[${result.failedSteps || "-"}]；${lastIssue}`
           : "全部完成",
       );
     } catch (error) {

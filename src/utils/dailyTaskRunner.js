@@ -945,6 +945,8 @@ export class DailyTaskRunner {
     });
 
     const summary = { completed: 0, skipped: 0, failed: 0, deferred: 0 };
+    const pendingStepNames = [];
+    const failedStepNames = [];
     let supplementalIncomplete = 0;
     const attemptedConditions = new Set();
     const attemptedClaims = new Set();
@@ -986,6 +988,7 @@ export class DailyTaskRunner {
           ) {
             summary.deferred++;
             supplementalIncomplete++;
+            if (pendingStepNames.length < 40) pendingStepNames.push(task.name);
           } else summary.completed++;
           this.log(
             `${task.name}: ${result === false && !task.checkOnly ? "待继续" : task.condition !== undefined || task.claimCondition !== undefined ? "已执行，等待集中核对服务器状态" : "已处理"}`,
@@ -996,6 +999,8 @@ export class DailyTaskRunner {
           if (error.interrupted) throw error;
           summary.failed++;
           if (this.activeCondition === undefined) supplementalIncomplete++;
+          if (failedStepNames.length < 40)
+            failedStepNames.push(`${task.name}: ${String(error.message || "").slice(0, 60)}`);
           this.log(`任务执行失败: ${task.name} - ${error.message}`, "error");
           // Match the original runner: a business rejection fails this step only.
           if (
@@ -1075,6 +1080,10 @@ export class DailyTaskRunner {
       summary.unclaimedTasks +
       summary.remainingRewards +
       supplementalIncomplete;
+    // 明细：补充任务里哪些步骤待继续 / 失败（之前只报总数，排查时看不到是哪一步）
+    summary.pendingSteps = pendingStepNames.join(",");
+    summary.failedSteps = failedStepNames.join(",");
+    summary.rewardGap = summary.remainingRewards;
     this.log(
       summary.incomplete
         ? `本轮结束，${summary.incomplete} 个步骤未确认完成；下次重新读取服务器任务列表`
