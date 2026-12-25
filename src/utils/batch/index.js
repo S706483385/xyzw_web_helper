@@ -30,3 +30,7 @@ export { createTasksStarChallenge } from "./tasksStarChallenge.js";
 export { createTasksStore } from "./tasksStore.js";
 export { createTasksTower } from "./tasksTower.js";
 export { createTasksXuanwuBlessing } from "./tasksXuanwuBlessing.js";
+export {
+  createTasksWeekly,
+  WEEKLY_OPTION_DEFAULTS,
+} from "./tasksWeekly.js";

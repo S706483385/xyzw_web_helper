@@ -462,6 +462,80 @@
                 </n-button>
               </n-space>
             </n-tab-pane>
+            <n-tab-pane name="weekly" tab="周活动">
+              <n-space vertical>
+                <n-space>
+                  <n-checkbox v-model:checked="weeklyOptions.weekTaskReward">
+                    周常任务积分奖励
+                  </n-checkbox>
+                  <n-checkbox v-model:checked="weeklyOptions.activitySign">
+                    活动签到
+                  </n-checkbox>
+                  <n-checkbox v-model:checked="weeklyOptions.warOrder">
+                    通行证（任务+奖励）
+                  </n-checkbox>
+                </n-space>
+                <n-space>
+                  <n-button
+                    size="small"
+                    type="primary"
+                    ghost
+                    @click="batchWeeklyAll(weeklyOptions)"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    一键周活动
+                  </n-button>
+                  <n-button
+                    size="small"
+                    @click="batchNightmareReward"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    十殿周奖励
+                  </n-button>
+                  <n-button
+                    size="small"
+                    @click="batchStarChallengeReward"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    星级挑战领奖+转盘
+                  </n-button>
+                  <n-button
+                    size="small"
+                    @click="batchApexGuess"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    逐鹿盐山竞猜
+                  </n-button>
+                  <n-button
+                    size="small"
+                    @click="batchApexClaimTasks"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    逐鹿盐山每日奖励
+                  </n-button>
+                  <n-button
+                    size="small"
+                    @click="batchclubsign"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    俱乐部签到
+                  </n-button>
+                  <n-button
+                    size="small"
+                    @click="batchCampClaimTasks"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    营地任务奖励
+                  </n-button>
+                </n-space>
+                <div class="pkroom-hint">
+                  一键周活动只做每周刷新一次的领取：周常任务积分奖励（task_claimweekreward）→
+                  活动签到（activity_claimsignreward）→ 通行证任务与奖励（warorderget /
+                  warordertaskclaim / warorderrewardclaim）。全程不消耗机枢珠等资源，
+                  「本周已领/没有可领」按正常跳过处理，不计失败。
+                </div>
+              </n-space>
+            </n-tab-pane>
             <n-tab-pane name="dungeon" tab="副本">
               <n-space>
                 <n-button
@@ -3299,6 +3373,7 @@ import {
   createTasksStarChallenge,
   createTasksStore,
   createTasksTower,
+  createTasksWeekly,
   createTasksXuanwuBlessing,
   fishTypeOptions,
   formationOptions,
@@ -5104,6 +5179,7 @@ function getScheduledTask(taskName) {
     batchNightmareReward,
     batchStarChallengeReward,
     batchActivityAll,
+    batchWeeklyAll,
     batchActivityDrawAll,
     claimHangUpRewards,
     batchAddHangUpTime,
@@ -6821,6 +6897,15 @@ const activityOptions = ref({
 });
 const tasksActivity = guardTaskModule(createTasksActivity(createTaskDeps()));
 const { batchActivityAll, batchActivityDrawAll } = tasksActivity;
+
+// 周活动：周常任务奖励 + 活动签到 + 通行证任务/奖励（纯领取，不花资源）
+const weeklyOptions = ref({
+  weekTaskReward: true,
+  activitySign: true,
+  warOrder: true,
+});
+const tasksWeekly = guardTaskModule(createTasksWeekly(createTaskDeps()));
+const { batchWeeklyAll } = tasksWeekly;
 
 const tasksApex = guardTaskModule(createTasksApex(createTaskDeps()));
 const { batchApexGuess, batchApexClaimTasks, batchApexVote } = tasksApex;
