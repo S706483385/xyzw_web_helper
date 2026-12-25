@@ -35,4 +35,7 @@ export {
   loadJianghuShopPlan,
   saveJianghuShopPlan,
   JIANGHU_SHOP_ACTIVITY_ID,
+  collectWeeklyProgress,
+  formatProgressRow,
 } from "./tasksJianghuShop.js";
+

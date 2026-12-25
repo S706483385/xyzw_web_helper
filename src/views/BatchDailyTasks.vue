@@ -504,6 +504,21 @@
                   </n-button>
                   <n-button
                     size="small"
+                    @click="batchWeeklyFreeShop()"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    领取限时商店免费资源
+                  </n-button>
+                  <n-button
+                    size="small"
+                    :loading="weeklyProgressLoading"
+                    @click="refreshWeeklyProgress()"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                  >
+                    读取周活动进度
+                  </n-button>
+                  <n-button
+                    size="small"
                     @click="refreshJianghuShop()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
@@ -519,6 +534,34 @@
                     一键江湖黑市采购
                   </n-button>
                 </n-space>
+                <div class="weekly-progress-panel" v-if="weeklyProgressRows.length">
+                  <div class="weekly-progress-title">本周活动进度</div>
+                  <div
+                    class="weekly-progress-item"
+                    v-for="row in weeklyProgressRows"
+                    :key="row.id"
+                  >
+                    <div class="weekly-progress-row">
+                      <span class="weekly-progress-name">{{ row.name }}</span>
+                      <span class="weekly-progress-value">
+                        {{ weeklyProgressText(row) }}
+                      </span>
+                    </div>
+                    <div class="weekly-tier-list" v-if="row.tiers && row.tiers.length">
+                      <span
+                        class="weekly-tier"
+                        v-for="tier in row.tiers"
+                        :key="tier.num"
+                        :class="{
+                          'weekly-tier-claimed': tier.claimed,
+                          'weekly-tier-reached': !tier.claimed && tier.reached,
+                        }"
+                      >
+                        {{ tier.num }}{{ tier.claimed ? " ✓" : "" }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
                 <div class="jianghu-shop-panel" v-if="jianghuGoods.length">
                   <div class="jianghu-shop-head">
                     <span>
@@ -566,8 +609,8 @@
                 </div>
                 <div class="pkroom-hint">
                   周活动是「限时活动」里三周一轮换的周期玩法：黑市周 → 招募周 →
-                  宝箱周（周期起点 2025-12-12 12:00，按本机时间推算）。一键执行会按当前周期自动挑对应动作：黑市周走江湖黑市采购（限时活动里的江湖黑市商店，跟日常黑市、黑市采购清单不是一回事），招募周走批量招募，宝箱周走按积分开箱。
-                  黑市周要额外设的就是下面这份江湖黑市清单：勾选要买的商品、填好预算后保存，一键执行和定时任务都会照这份清单买。
+                  宝箱周（周期起点 2025-12-12 12:00，按本机时间推算）。一键执行会按当前周期自动挑对应动作：黑市周先领金砖商店的免费金砖、再按清单买江湖黑市（都是限时活动里的独立商店，跟日常黑市、黑市采购清单不是一回事），招募周走批量招募，宝箱周走按积分开箱。
+                  黑市周要额外设的就是下面这份江湖黑市清单：勾选要买的商品、填好预算后保存，一键执行和定时任务都会照这份清单买；金砖商店只领 0 金砖的免费回馈，付费礼包一律不碰。
                 </div>
               </n-space>
             </n-tab-pane>
@@ -3412,6 +3455,7 @@ import {
   createTasksJianghuShop,
   loadJianghuShopPlan,
   saveJianghuShopPlan,
+  formatProgressRow,
   fishTypeOptions,
   formationOptions,
   formatTimeDifference,
@@ -5218,6 +5262,8 @@ function getScheduledTask(taskName) {
     batchActivityAll,
     batchWeeklyAll,
     batchJianghuShop,
+    batchGoldShopFree,
+    batchWeeklyFreeShop,
     batchActivityDrawAll,
     claimHangUpRewards,
     batchAddHangUpTime,
@@ -6954,7 +7000,44 @@ const { batchXuanwuBlessing } = tasksXuanwuBlessing;
 
 // 周活动 · 黑市周：江湖黑市（限时活动里的独立商店，不是日常黑市）
 const tasksJianghuShop = guardTaskModule(createTasksJianghuShop(createTaskDeps()));
-const { batchJianghuShop, loadJianghuShopInfo } = tasksJianghuShop;
+const {
+  batchJianghuShop,
+  batchGoldShopFree,
+  batchWeeklyFreeShop,
+  loadJianghuShopInfo,
+  loadWeeklyProgress,
+} = tasksJianghuShop;
+
+/** 周活动进度（只读展示） */
+const weeklyProgressRows = ref([]);
+const weeklyProgressLoading = ref(false);
+
+/** 读取选中账号的周活动进度 */
+const refreshWeeklyProgress = async () => {
+  const tokenId = selectedTokens.value[0];
+  if (!tokenId) {
+    message.warning("先选择至少一个账号");
+    return;
+  }
+  const token = tokens.value.find((t) => t.id === tokenId);
+  weeklyProgressLoading.value = true;
+  try {
+    const rows = await loadWeeklyProgress(tokenId);
+    weeklyProgressRows.value = rows || [];
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: rows?.length
+        ? `${token?.name || tokenId}: 已读取周活动进度，共 ${rows.length} 个活动`
+        : `${token?.name || tokenId}: 没读到周活动进度`,
+      type: rows?.length ? "success" : "warning",
+    });
+  } finally {
+    weeklyProgressLoading.value = false;
+  }
+};
+
+/** 进度行文案 */
+const weeklyProgressText = (row) => formatProgressRow(row);
 
 /** 江湖黑市界面状态：商品表 / 已购 / 勾选 / 预算 */
 const jianghuGoods = ref([]);
@@ -7022,19 +7105,19 @@ const saveJianghuPlan = () => {
  */
 const weeklyActivityPlanMap = {
   黑市周: {
-    value: "batchJianghuShop",
-    label: "江湖黑市采购",
-    hint: "只买周活动清单里勾选的黑市商品，默认只买免费项；预算与勾选在下面配置",
+    values: ["batchWeeklyFreeShop", "batchJianghuShop"],
+    label: "限时商店免费资源 + 江湖黑市采购",
+    hint: "先领限时商店的免费资源，再按周活动清单买江湖黑市，默认只买免费项",
   },
   招募周: {
-    value: "batchRecruit",
-    label: "批量招募",
-    hint: "按批量设置里的招募次数执行",
+    values: ["batchWeeklyFreeShop", "batchRecruit"],
+    label: "限时商店免费资源 + 批量招募",
+    hint: "先领限时商店的免费资源，再按批量设置里的招募次数招募",
   },
   宝箱周: {
-    value: "batchOpenBoxByPoints",
-    label: "按积分开箱",
-    hint: "按批量设置里的目标积分执行",
+    values: ["batchWeeklyFreeShop", "batchOpenBoxByPoints"],
+    label: "限时商店免费资源 + 按积分开箱",
+    hint: "先领限时商店的免费资源，再按批量设置里的目标积分开箱",
   },
 };
 const currentWeeklyActivity = computed(
@@ -7053,21 +7136,34 @@ const batchWeeklyAll = async () => {
     });
     return;
   }
-  const fn = rawBatchTasks[plan.value];
-  if (typeof fn !== "function") {
+  // 黑市周要做两件事：先领金砖商店的免费金砖，再按清单买江湖黑市
+  const names = plan.values || [plan.value];
+  for (const taskName of names) {
+    if (!taskName) continue;
+    const fn = rawBatchTasks[taskName];
+    if (typeof fn !== "function") {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `周活动：找不到本周对应的任务函数 ${taskName}`,
+        type: "error",
+      });
+      continue;
+    }
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `周活动：找不到本周对应的任务函数 ${plan.value}`,
-      type: "error",
+      message: `=== 周活动：当前是${week}，执行「${weeklyTaskLabel(taskName)}」 ===`,
+      type: "info",
     });
-    return;
+    await fn();
   }
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: `=== 周活动：当前是${week}，执行「${plan.label}」 ===`,
-    type: "info",
-  });
-  await fn();
+};
+
+/** 任务标识 → 中文名（周活动日志用） */
+const weeklyTaskLabel = (taskName) => {
+  if (taskName === "batchWeeklyFreeShop") return "限时商店免费资源";
+  if (taskName === "batchGoldShopFree") return "金砖商店免费金砖";
+  if (taskName === "batchJianghuShop") return "江湖黑市采购";
+  return taskName;
 };
 
 // 营地挑战模式选择
@@ -7352,6 +7448,71 @@ const stopBatch = () => {
   border: 1px solid #e5e7eb;
   border-radius: 8px;
   background: #fafafa;
+}
+
+.weekly-progress-panel {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fbfdff;
+}
+
+.weekly-progress-title {
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #374151;
+}
+
+.weekly-progress-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 2px 0;
+  font-size: 13px;
+}
+
+.weekly-progress-item {
+  padding: 4px 0;
+  border-bottom: 1px dashed #eef2f7;
+}
+
+.weekly-tier-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.weekly-tier {
+  padding: 1px 8px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  font-size: 12px;
+  color: #9ca3af;
+  background: #fff;
+}
+
+.weekly-tier-reached {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+
+.weekly-tier-claimed {
+  border-color: #86efac;
+  color: #15803d;
+  background: #f0fdf4;
+}
+
+.weekly-progress-name {
+  min-width: 96px;
+  color: #374151;
+}
+
+.weekly-progress-value {
+  color: #6b7280;
 }
 
 .jianghu-shop-head {
@@ -7872,3 +8033,4 @@ const stopBatch = () => {
   }
 }
 </style>
+

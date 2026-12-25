@@ -66,6 +66,8 @@ export const availableTasks = [
   { label: "活动-一键当前活动", value: "batchActivityAll" },
   { label: "周活动-一键执行本周周活动", value: "batchWeeklyAll" },
   { label: "周活动-江湖黑市采购（黑市周）", value: "batchJianghuShop" },
+  { label: "周活动-领取限时商店免费资源", value: "batchWeeklyFreeShop" },
+  { label: "周活动-领取金砖商店免费金砖", value: "batchGoldShopFree" },
   { label: "一键钓鱼补齐", value: "batchTopUpFish" },
   { label: "一键竞技场补齐", value: "batchTopUpArena" },
   { label: "一键领取怪异塔免费道具", value: "batchClaimFreeEnergy" },
@@ -193,3 +195,5 @@ export const defaultHelperSettings = {
   fishType: 1,
   count: 100,
 };
+
+
