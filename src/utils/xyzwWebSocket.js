@@ -398,6 +398,12 @@ export function registerDefaultCommands(reg) {
     // 累抽奖励：id 为档位 id（135 起逐档 +1）
     .register("activity_claimlotterycumulative", { id: 0 })
     .register("activity_commonbuygoods")
+    // 江湖黑市（限时活动 id=9）购买：goodsIndex 为 goodsList 下标，0 起
+    .register("activity_buystoregoods", {
+      activityId: 9,
+      goodsIndex: 0,
+      buyNum: 1,
+    })
     .register("legion_getpayloadtask")
     .register("legion_getpayloadkillrecord")
     .register("legion_getpayloadbf")
@@ -1504,6 +1510,8 @@ export class XyzwWebSocketClient {
       activity_getlotteryinforesp: "activity_getlotteryinfo",
       activity_lotteryresp: "activity_lottery",
       activity_rewardresp: "activity_claimsignreward",
+      // 江湖黑市购买回执走的是推送帧 activity_storenotify
+      activity_storenotify: "activity_buystoregoods",
       bosstower_gethelprankresp: "bosstower_gethelprank",
       // 功法相关响应映射
       legacy_getinforesp: "legacy_getinfo",

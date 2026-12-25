@@ -30,3 +30,9 @@ export { createTasksStarChallenge } from "./tasksStarChallenge.js";
 export { createTasksStore } from "./tasksStore.js";
 export { createTasksTower } from "./tasksTower.js";
 export { createTasksXuanwuBlessing } from "./tasksXuanwuBlessing.js";
+export {
+  createTasksJianghuShop,
+  loadJianghuShopPlan,
+  saveJianghuShopPlan,
+  JIANGHU_SHOP_ACTIVITY_ID,
+} from "./tasksJianghuShop.js";

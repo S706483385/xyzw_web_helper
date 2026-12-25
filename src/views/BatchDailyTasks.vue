@@ -504,31 +504,70 @@
                   </n-button>
                   <n-button
                     size="small"
-                    @click="store_purchaseByPlan()"
+                    @click="refreshJianghuShop()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    黑市采购（按计划）
+                    读取江湖黑市清单
                   </n-button>
                   <n-button
                     size="small"
-                    @click="store_purchase()"
+                    type="primary"
+                    ghost
+                    @click="batchJianghuShop()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    黑市采购（按清单）
-                  </n-button>
-                  <n-button
-                    size="small"
-                    @click="store_syncpurchaseconfig()"
-                    :disabled="isRunning || selectedTokens.length === 0"
-                  >
-                    同步黑市清单到服务器
+                    一键江湖黑市采购
                   </n-button>
                 </n-space>
+                <div class="jianghu-shop-panel" v-if="jianghuGoods.length">
+                  <div class="jianghu-shop-head">
+                    <span>
+                      江湖黑市 · 当前金砖
+                      {{ jianghuDiamond >= 0 ? jianghuDiamond : "未知" }}
+                      <n-tag v-if="!jianghuOpen" size="small" type="warning">
+                        不在开卖时间
+                      </n-tag>
+                    </span>
+                    <span class="jianghu-shop-budget">
+                      本次预算
+                      <n-input-number
+                        v-model:value="jianghuBudget"
+                        size="small"
+                        :min="0"
+                        :step="1000"
+                        style="width: 120px"
+                      />
+                      金砖（0 = 只买免费项）
+                      <n-button size="tiny" @click="saveJianghuPlan()">
+                        保存清单
+                      </n-button>
+                    </span>
+                  </div>
+                  <div
+                    class="jianghu-shop-row"
+                    v-for="(goods, index) in jianghuGoods"
+                    :key="index"
+                  >
+                    <n-checkbox v-model:checked="jianghuChecks[index]">
+                      {{ goods.title || `商品${index}` }}
+                    </n-checkbox>
+                    <span class="jianghu-price">
+                      {{
+                        Number(goods.price) === 0
+                          ? "免费"
+                          : `${goods.price} 金砖`
+                      }}
+                    </span>
+                    <span class="jianghu-limit">限购 {{ goods.limit }}</span>
+                    <span class="jianghu-bought">
+                      已购 {{ jianghuBought[String(index)] || 0 }}
+                    </span>
+                  </div>
+                </div>
                 <div class="pkroom-hint">
                   周活动是「限时活动」里三周一轮换的周期玩法：黑市周 → 招募周 →
-                  宝箱周（周期起点 2025-12-12 12:00，按本机时间推算）。一键执行会按当前周期自动挑对应动作：黑市周走黑市采购、招募周走批量招募、宝箱周走按积分开箱。
-                  三个周期里只有黑市周需要额外设置：采购清单在「批量设置 →
-                  黑市采购清单配置」，采购计划在商店计划里；招募周和宝箱周直接用批量设置里的招募次数、目标积分。
+                  宝箱周（周期起点 2025-12-12 12:00，按本机时间推算）。一键执行会按当前周期自动挑对应动作：黑市周走江湖黑市采购（限时活动里的江湖黑市商店，跟日常黑市、黑市采购清单不是一回事），招募周走批量招募，宝箱周走按积分开箱。
+                  黑市周要额外设的就是下面这份江湖黑市清单：勾选要买的商品、填好预算后保存，一键执行和定时任务都会照这份清单买。
                 </div>
               </n-space>
             </n-tab-pane>
@@ -3370,6 +3409,9 @@ import {
   createTasksStore,
   createTasksTower,
   createTasksXuanwuBlessing,
+  createTasksJianghuShop,
+  loadJianghuShopPlan,
+  saveJianghuShopPlan,
   fishTypeOptions,
   formationOptions,
   formatTimeDifference,
@@ -5175,6 +5217,7 @@ function getScheduledTask(taskName) {
     batchStarChallengeReward,
     batchActivityAll,
     batchWeeklyAll,
+    batchJianghuShop,
     batchActivityDrawAll,
     claimHangUpRewards,
     batchAddHangUpTime,
@@ -6909,6 +6952,66 @@ const { batchCampChallenge, batchCampChallengePet, batchCampClaimTasks } =
 const tasksXuanwuBlessing = guardTaskModule(createTasksXuanwuBlessing(createTaskDeps()));
 const { batchXuanwuBlessing } = tasksXuanwuBlessing;
 
+// 周活动 · 黑市周：江湖黑市（限时活动里的独立商店，不是日常黑市）
+const tasksJianghuShop = guardTaskModule(createTasksJianghuShop(createTaskDeps()));
+const { batchJianghuShop, loadJianghuShopInfo } = tasksJianghuShop;
+
+/** 江湖黑市界面状态：商品表 / 已购 / 勾选 / 预算 */
+const jianghuGoods = ref([]);
+const jianghuBought = ref({});
+const jianghuChecks = ref([]);
+const jianghuBudget = ref(0);
+const jianghuDiamond = ref(-1);
+const jianghuOpen = ref(true);
+
+/** 读取选中账号的江湖黑市清单（只读） */
+const refreshJianghuShop = async () => {
+  const tokenId = selectedTokens.value[0];
+  if (!tokenId) {
+    message.warning("先选择至少一个账号");
+    return;
+  }
+  const info = await loadJianghuShopInfo(tokenId);
+  if (!info) {
+    message.warning("没读到江湖黑市数据（活动可能还没开）");
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "读取江湖黑市失败：activity_get 里没有 id=9 的活动",
+      type: "error",
+    });
+    return;
+  }
+  jianghuGoods.value = info.goods || [];
+  jianghuBought.value = info.bought || {};
+  jianghuDiamond.value = Number.isFinite(info.diamond) ? info.diamond : -1;
+  jianghuOpen.value = Boolean(info.open);
+  const plan = loadJianghuShopPlan();
+  jianghuBudget.value = plan.budget || 0;
+  jianghuChecks.value = (info.goods || []).map((goods, index) =>
+    plan.items.length
+      ? Boolean(plan.items[index])
+      : Number(goods.price) === 0,
+  );
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `江湖黑市清单已读取：${(info.goods || []).length} 件商品，已按上次保存的清单回填勾选`,
+    type: "info",
+  });
+};
+
+/** 保存江湖黑市采购清单与预算 */
+const saveJianghuPlan = () => {
+  const ok = saveJianghuShopPlan({
+    budget: jianghuBudget.value,
+    items: jianghuChecks.value,
+  });
+  if (ok) {
+    message.success("江湖黑市采购清单已保存");
+  } else {
+    message.error("保存失败（浏览器存储不可用）");
+  }
+};
+
 /**
  * 周活动：游戏里「限时活动」按三周一轮换（黑市周 → 招募周 → 宝箱周），
  * 每周只需做该周对应的那件事，做完就算本周活动完成：
@@ -6919,9 +7022,9 @@ const { batchXuanwuBlessing } = tasksXuanwuBlessing;
  */
 const weeklyActivityPlanMap = {
   黑市周: {
-    value: "store_purchaseByPlan",
-    label: "黑市采购（按计划）",
-    hint: "需要先在批量设置里配好黑市采购清单与商店采购计划",
+    value: "batchJianghuShop",
+    label: "江湖黑市采购",
+    hint: "只买周活动清单里勾选的黑市商品，默认只买免费项；预算与勾选在下面配置",
   },
   招募周: {
     value: "batchRecruit",
@@ -7241,6 +7344,55 @@ const stopBatch = () => {
   font-size: 12px;
   line-height: 1.6;
   color: #6b7280;
+}
+
+.jianghu-shop-panel {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.jianghu-shop-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #374151;
+}
+
+.jianghu-shop-budget {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.jianghu-shop-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.jianghu-price {
+  min-width: 84px;
+  color: #d97706;
+}
+
+.jianghu-limit {
+  min-width: 64px;
+  color: #6b7280;
+}
+
+.jianghu-bought {
+  color: #9ca3af;
 }
 
 .batch-daily-tasks {
