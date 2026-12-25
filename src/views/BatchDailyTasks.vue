@@ -464,75 +464,71 @@
             </n-tab-pane>
             <n-tab-pane name="weekly" tab="周活动">
               <n-space vertical>
-                <n-space>
-                  <n-checkbox v-model:checked="weeklyOptions.weekTaskReward">
-                    周常任务积分奖励
-                  </n-checkbox>
-                  <n-checkbox v-model:checked="weeklyOptions.activitySign">
-                    活动签到
-                  </n-checkbox>
-                  <n-checkbox v-model:checked="weeklyOptions.warOrder">
-                    通行证（任务+奖励）
-                  </n-checkbox>
+                <n-space align="center">
+                  <n-tag size="small" type="info">
+                    当前周期：{{ getCurrentActivityWeek || "未开始" }}
+                  </n-tag>
+                  <span class="pkroom-hint" v-if="currentWeeklyActivity">
+                    本周执行：{{ currentWeeklyActivity.label }}（{{
+                      currentWeeklyActivity.hint
+                    }}）
+                  </span>
                 </n-space>
                 <n-space>
                   <n-button
                     size="small"
                     type="primary"
                     ghost
-                    @click="batchWeeklyAll(weeklyOptions)"
-                    :disabled="isRunning || selectedTokens.length === 0"
+                    @click="batchWeeklyAll()"
+                    :disabled="
+                      isRunning ||
+                      selectedTokens.length === 0 ||
+                      !currentWeeklyActivity
+                    "
                   >
-                    一键周活动
+                    一键执行本周周活动
                   </n-button>
                   <n-button
                     size="small"
-                    @click="batchNightmareReward"
+                    @click="batchRecruit()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    十殿周奖励
+                    批量招募
                   </n-button>
                   <n-button
                     size="small"
-                    @click="batchStarChallengeReward"
+                    @click="batchOpenBoxByPoints()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    星级挑战领奖+转盘
+                    按积分开箱
                   </n-button>
                   <n-button
                     size="small"
-                    @click="batchApexGuess"
+                    @click="store_purchaseByPlan()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    逐鹿盐山竞猜
+                    黑市采购（按计划）
                   </n-button>
                   <n-button
                     size="small"
-                    @click="batchApexClaimTasks"
+                    @click="store_purchase()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    逐鹿盐山每日奖励
+                    黑市采购（按清单）
                   </n-button>
                   <n-button
                     size="small"
-                    @click="batchclubsign"
+                    @click="store_syncpurchaseconfig()"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
-                    俱乐部签到
-                  </n-button>
-                  <n-button
-                    size="small"
-                    @click="batchCampClaimTasks"
-                    :disabled="isRunning || selectedTokens.length === 0"
-                  >
-                    营地任务奖励
+                    同步黑市清单到服务器
                   </n-button>
                 </n-space>
                 <div class="pkroom-hint">
-                  一键周活动只做每周刷新一次的领取：周常任务积分奖励（task_claimweekreward）→
-                  活动签到（activity_claimsignreward）→ 通行证任务与奖励（warorderget /
-                  warordertaskclaim / warorderrewardclaim）。全程不消耗机枢珠等资源，
-                  「本周已领/没有可领」按正常跳过处理，不计失败。
+                  周活动是「限时活动」里三周一轮换的周期玩法：黑市周 → 招募周 →
+                  宝箱周（周期起点 2025-12-12 12:00，按本机时间推算）。一键执行会按当前周期自动挑对应动作：黑市周走黑市采购、招募周走批量招募、宝箱周走按积分开箱。
+                  三个周期里只有黑市周需要额外设置：采购清单在「批量设置 →
+                  黑市采购清单配置」，采购计划在商店计划里；招募周和宝箱周直接用批量设置里的招募次数、目标积分。
                 </div>
               </n-space>
             </n-tab-pane>
@@ -3373,7 +3369,6 @@ import {
   createTasksStarChallenge,
   createTasksStore,
   createTasksTower,
-  createTasksWeekly,
   createTasksXuanwuBlessing,
   fishTypeOptions,
   formationOptions,
@@ -6898,15 +6893,6 @@ const activityOptions = ref({
 const tasksActivity = guardTaskModule(createTasksActivity(createTaskDeps()));
 const { batchActivityAll, batchActivityDrawAll } = tasksActivity;
 
-// 周活动：周常任务奖励 + 活动签到 + 通行证任务/奖励（纯领取，不花资源）
-const weeklyOptions = ref({
-  weekTaskReward: true,
-  activitySign: true,
-  warOrder: true,
-});
-const tasksWeekly = guardTaskModule(createTasksWeekly(createTaskDeps()));
-const { batchWeeklyAll } = tasksWeekly;
-
 const tasksApex = guardTaskModule(createTasksApex(createTaskDeps()));
 const { batchApexGuess, batchApexClaimTasks, batchApexVote } = tasksApex;
 
@@ -6922,6 +6908,64 @@ const { batchCampChallenge, batchCampChallengePet, batchCampClaimTasks } =
   tasksCampChallenge;
 const tasksXuanwuBlessing = guardTaskModule(createTasksXuanwuBlessing(createTaskDeps()));
 const { batchXuanwuBlessing } = tasksXuanwuBlessing;
+
+/**
+ * 周活动：游戏里「限时活动」按三周一轮换（黑市周 → 招募周 → 宝箱周），
+ * 每周只需做该周对应的那件事，做完就算本周活动完成：
+ *   黑市周 → 黑市采购（默认按计划采购，也可按清单采购）
+ *   招募周 → 批量招募
+ *   宝箱周 → 按积分开箱
+ * 周活动里只有黑市周需要额外配置（采购清单 / 采购计划），其余两周直接用批量设置里的次数。
+ */
+const weeklyActivityPlanMap = {
+  黑市周: {
+    value: "store_purchaseByPlan",
+    label: "黑市采购（按计划）",
+    hint: "需要先在批量设置里配好黑市采购清单与商店采购计划",
+  },
+  招募周: {
+    value: "batchRecruit",
+    label: "批量招募",
+    hint: "按批量设置里的招募次数执行",
+  },
+  宝箱周: {
+    value: "batchOpenBoxByPoints",
+    label: "按积分开箱",
+    hint: "按批量设置里的目标积分执行",
+  },
+};
+const currentWeeklyActivity = computed(
+  () => weeklyActivityPlanMap[getCurrentActivityWeek.value] || null,
+);
+
+/** 一键执行本周周活动：按当前轮换周期调用对应的批量任务 */
+const batchWeeklyAll = async () => {
+  const week = getCurrentActivityWeek.value;
+  const plan = weeklyActivityPlanMap[week];
+  if (!plan) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "周活动：当前不在任何周活动周期内，已取消",
+      type: "warning",
+    });
+    return;
+  }
+  const fn = rawBatchTasks[plan.value];
+  if (typeof fn !== "function") {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `周活动：找不到本周对应的任务函数 ${plan.value}`,
+      type: "error",
+    });
+    return;
+  }
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `=== 周活动：当前是${week}，执行「${plan.label}」 ===`,
+    type: "info",
+  });
+  await fn();
+};
 
 // 营地挑战模式选择
 const campChallengeMode = ref("pet");
