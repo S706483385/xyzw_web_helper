@@ -287,6 +287,8 @@ export function registerDefaultCommands(reg) {
     .register("bottlehelper_claim")
     .register("bottlehelper_start", { bottleType: -1 })
     .register("bottlehelper_stop", { bottleType: -1 })
+    // 客厅（酒瓶）信息：bottle.occupyId>0 且 != bottle.roleId 表示自己被别人占瓶（= 被抓成咸臣）
+    .register("hall_getinfo")
 
     // 军团匹配/营地挑战和签到
     .register("legionmatch_rolesignup")
@@ -1411,6 +1413,7 @@ export class XyzwWebSocketClient {
       bottlehelper_claimresp: "bottlehelper_claim",
       bottlehelper_startresp: "bottlehelper_start",
       bottlehelper_stopresp: "bottlehelper_stop",
+      hall_getinforesp: "hall_getinfo",
       legion_signinresp: "legion_signin",
       fight_startbossresp: "fight_startboss",
       fight_startlegionbossresp: "fight_startlegionboss",

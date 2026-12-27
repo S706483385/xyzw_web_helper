@@ -3,6 +3,10 @@
  * 包含: claimHangUpRewards, batchAddHangUpTime, batchStudy, batchclubsign
  */
 import { fillHangUpTime, runWithDailyTaskLock } from "@/utils/dailyTaskState";
+import { logInfo } from "@/utils/frontendLog";
+
+/** 月赛助威每月上限（拍手器 20 个） */
+const MONTH_GUESS_LIMIT = 20;
 
 /**
  * 创建挂机、答题、签到类任务执行器
@@ -530,10 +534,8 @@ export function createTasksHangUp(deps) {
       message.warning("请先选择账号");
       return;
     }
-    if (!legionId) {
-      message.warning("请选择要助威的俱乐部");
-      return;
-    }
+    // legionId 为空 / "auto" 时按「当前总热度最高的俱乐部」自动选（定时任务默认走这条）
+    const autoPick = !legionId || legionId === "auto";
 
     isRunning.value = true;
     shouldStop.value = false;
@@ -574,41 +576,70 @@ export function createTasksHangUp(deps) {
           // console.warn("领取拍手器失败", e);
         }
 
-        // 获取助威数据以判断次数
-        const rankRes = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "warguess_getrank",
-          { bfId: "" },
-          5000,
-        );
-
-        let totalGuessNum = 0;
-        if (rankRes && rankRes.list) {
-          let list = [];
-          if (Array.isArray(rankRes.list)) {
-            list = rankRes.list;
-          } else {
-            list = Object.values(rankRes.list);
-          }
-          totalGuessNum = list.reduce(
-            (sum, item) => sum + (item.guessNum || 0),
+        // 读助威面板：list 是各对手俱乐部，guessNum = 我方对它的已助威次数（相加即本月已用拍手器数）
+        let targetLegionId = autoPick ? null : legionId;
+        let targetName = "";
+        const readGuessRank = async () => {
+          const rankRes = await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "warguess_getrank",
+            { bfId: "" },
+            5000,
+          );
+          let list = rankRes?.list;
+          if (!list) list = [];
+          else if (!Array.isArray(list)) list = Object.values(list);
+          const used = list.reduce(
+            (sum, item) => sum + Number(item.guessNum || 0),
             0,
           );
-        }
+          const target = list.find(
+            (item) => String(item.id) === String(targetLegionId),
+          );
+          return { list, used, target };
+        };
 
-        if (totalGuessNum === 20) {
+        const before = await readGuessRank();
+        const usedBefore = before.used;
+
+        // 自动模式：按「总热度 totalNum」倒序取第一（同热度再比战力），即当前最热门的俱乐部
+        if (autoPick) {
+          if (!before.list.length) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `=== ${token.name} 助威榜为空，本月还不可助威，跳过 ===`,
+              type: "warning",
+            });
+            tokenStatus.value[tokenId] = "completed";
+            return;
+          }
+          const hottest = [...before.list].sort(
+            (a, b) =>
+              Number(b.totalNum || 0) - Number(a.totalNum || 0) ||
+              Number(b.power || 0) - Number(a.power || 0),
+          )[0];
+          targetLegionId = hottest.id;
+          targetName = hottest.name || `俱乐部 ${hottest.id}`;
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `=== ${token.name} 助威次数已满 (${totalGuessNum}/20)，跳过 ===`,
+            message: `=== ${token.name} 自动选择总热度最高的俱乐部：${targetName}（ID ${hottest.id}，热度 ${hottest.totalNum || 0}，已助威 ${hottest.guessNum || 0}） ===`,
+            type: "info",
+          });
+        }
+        targetName = targetName || before.target?.name || "";
+
+        const remaining = MONTH_GUESS_LIMIT - usedBefore;
+        if (remaining <= 0) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `=== ${token.name} 本月助威次数已满 (${usedBefore}/${MONTH_GUESS_LIMIT})，跳过 ===`,
             type: "warning",
           });
           tokenStatus.value[tokenId] = "completed";
           return;
         }
 
-        let coinToUse = Number(guessCoin);
-        const remaining = 20 - totalGuessNum;
-
+        let coinToUse = Math.max(1, Number(guessCoin) || 1);
         if (coinToUse > remaining) {
           addLog({
             time: new Date().toLocaleTimeString(),
@@ -618,52 +649,87 @@ export function createTasksHangUp(deps) {
           coinToUse = remaining;
         }
 
-        if (coinToUse <= 0) {
-          tokenStatus.value[tokenId] = "completed";
-          return;
-        }
-
+        // 客户端 startGuess 只看返回 code：非 0 会被 reject，所以 resolve 即服务端已接受助威。
+        // 响应体里并没有 guessLegion 字段（客户端成功后只 SHOW_TIP 并重拉排行），不能拿它判失败。
         const result = await tokenStore.sendMessageWithPromise(
           tokenId,
           "warguess_startguess",
-          { guessCoin: coinToUse, legionId },
+          { guessCoin: coinToUse, legionId: targetLegionId },
           5000,
         );
 
-        if (result && result.guessLegion) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `=== ${token.name} 助威成功 (当前次数: ${result.guessLegion.guessNum}/20) ===`,
-            type: "success",
-          });
-          tokenStatus.value[tokenId] = "completed";
-        } else {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `=== ${token.name} 助威失败 ===`,
-            type: "error",
-          });
-          tokenStatus.value[tokenId] = "failed";
+        // 复核：重新拉排行，看本月已用次数是否真的增加
+        let usedAfter = null;
+        let targetGuessNum = null;
+        try {
+          const after = await readGuessRank();
+          usedAfter = after.used;
+          targetGuessNum = Number(after.target?.guessNum || 0);
+        } catch {
+          /* 复核失败不影响结论 */
         }
+
+        const rewardList = result?.reward || [];
+        logInfo("warguess-start", {
+          legionId: targetLegionId,
+          autoPick,
+          legionName: targetName,
+          requestCoin: coinToUse,
+          usedBefore,
+          usedAfter,
+          targetGuessNum,
+          resultKeys: result && typeof result === "object" ? Object.keys(result) : String(result),
+          reward: rewardList.slice(0, 8),
+        });
+
+        if (usedAfter !== null && usedAfter <= usedBefore) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `=== ${token.name} 服务端已受理，但本月次数未变（${usedBefore}→${usedAfter}），可能延迟同步，请刷新面板核对 ===`,
+            type: "warning",
+          });
+        }
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== ${token.name} 助威成功：${coinToUse} 个拍手器 → ${targetName || `俱乐部 ${targetLegionId}`}（本月 ${usedAfter ?? usedBefore}/${MONTH_GUESS_LIMIT}）${
+            rewardList.length
+              ? `｜奖励 ${rewardList.map((item) => `${item.itemId}x${item.value}`).join(" ")}`
+              : ""
+          } ===`,
+          type: "success",
+        });
+        tokenStatus.value[tokenId] = "completed";
       } catch (error) {
         console.error(error);
+        const errorText = String(error?.message || error || "未知错误");
+        const errorCode = Number(error?.code) || Number(errorText.match(/[0-9]{5,7}/)?.[0]) || 0;
+        logInfo("warguess-start-fail", {
+          legionId,
+          autoPick,
+          guessCoin,
+          code: errorCode,
+          message: errorText.slice(0, 300),
+        });
 
         // Handle specific error: 400000 - Item does not exist (feature locked)
-        if (
-          error.code === 400000 ||
-          (error.message && error.message.includes("400000"))
-        ) {
+        if (errorCode === 400000) {
           tokenStatus.value[tokenId] = "completed"; // Mark as completed (skipped)
           addLog({
             time: new Date().toLocaleTimeString(),
             message: `=== ${token.name} 助威失败: 未解锁该功能===`,
             type: "warning",
           });
+        } else if (errorCode === 200400) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `=== ${token.name} 助威失败: 操作过快（200400），稍后重试 ===`,
+            type: "warning",
+          });
         } else {
           tokenStatus.value[tokenId] = "failed";
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 助威失败: ${error.message || "未知错误"}`,
+            message: `${token.name} 助威失败: ${errorText}`,
             type: "error",
           });
         }

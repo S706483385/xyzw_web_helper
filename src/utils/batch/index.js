@@ -18,6 +18,7 @@ export { createTasksApex } from "./tasksApex.js";
 export { createTasksArena } from "./tasksArena.js";
 export { createTasksBottle } from "./tasksBottle.js";
 export { createTasksCampChallenge } from "./tasksCampChallenge.js";
+export { createTasksDetect } from "./tasksDetect.js";
 export { createTasksDungeon } from "./tasksDungeon.js";
 export { createTasksFootball } from "./tasksFootball.js";
 // Task factories

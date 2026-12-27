@@ -490,14 +490,14 @@
                   </n-button>
                   <n-button
                     size="small"
-                    @click="batchRecruit()"
+                    @click="openHelperModal('recruit')"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
                     批量招募
                   </n-button>
                   <n-button
                     size="small"
-                    @click="batchOpenBoxByPoints()"
+                    @click="openHelperModal('pointsBox')"
                     :disabled="isRunning || selectedTokens.length === 0"
                   >
                     按积分开箱
@@ -1059,6 +1059,71 @@
                   actId → warOrder 任务逐个 warordertaskclaim + 通行证奖励 →
                   activity_getlotteryinfo 读机枢珠/累抽次数 → 十连优先 →
                   按档位领 activity_claimlotterycumulative（135 起逐档 +1）
+                </div>
+              </n-space>
+            </n-tab-pane>
+            <n-tab-pane name="detect" tab="检测">
+              <n-space vertical>
+                <n-space>
+                  <n-button
+                    size="small"
+                    @click="runHallVassalCheck"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    :loading="hallVassalChecking"
+                  >
+                    检测客厅咸臣
+                  </n-button>
+                  <n-button
+                    size="small"
+                    secondary
+                    @click="copyHallVassalResult"
+                    :disabled="hallVassalRows.length === 0"
+                  >
+                    复制结果
+                  </n-button>
+                  <n-tag
+                    v-if="hallVassalRows.length"
+                    size="small"
+                    :type="hallVassalCaptured.length ? 'warning' : 'success'"
+                  >
+                    共 {{ hallVassalRows.length }} 个账号 · 被抓
+                    {{ hallVassalCaptured.length }} 个
+                  </n-tag>
+                </n-space>
+                <div class="hall-vassal-table" v-if="hallVassalRows.length">
+                  <div class="hall-vassal-head">
+                    <span style="flex: 1.2">账号</span>
+                    <span style="flex: 1.6">状态</span>
+                    <span style="flex: 1.3">咸主</span>
+                    <span style="flex: 0.7">咸臣</span>
+                    <span style="flex: 0.9">咸主贡献</span>
+                  </div>
+                  <div
+                    v-for="row in hallVassalRows"
+                    :key="row.tokenId"
+                    class="hall-vassal-row"
+                    :class="{ 'hall-vassal-captured': row.status === 'captured' }"
+                  >
+                    <span style="flex: 1.2">{{ row.name }}</span>
+                    <span style="flex: 1.6">{{ row.statusText }}</span>
+                    <span style="flex: 1.3">
+                      {{
+                        row.bossId > 0
+                          ? row.bossName
+                            ? `${row.bossName}(${row.bossId})`
+                            : row.bossId
+                          : "咸主（未被抓）"
+                      }}
+                    </span>
+                    <span style="flex: 0.7">{{ row.servantCount }}</span>
+                    <span style="flex: 0.9">{{ row.bossGold || "-" }}</span>
+                  </div>
+                </div>
+                <div class="pkroom-hint">
+                  客厅右侧「咸主」位 = 角色字段 <b>bossId</b>：
+                  <b>bossId = 0</b> 时只显示「咸主」占位文字（未被抓）；
+                  <b>bossId &gt; 0</b> 时显示咸主头像（= 已被抓成咸臣）。
+                  「咸臣」列是角色 <b>feudatory</b> 的条数（自己抓到的咸臣）。
                 </div>
               </n-space>
             </n-tab-pane>
@@ -2534,7 +2599,7 @@
                   align-items: center;
                 "
               >
-                <label class="setting-label">招募数量(10倍)</label>
+                <label class="setting-label">招募数量(10倍，仅定时任务用)</label>
                 <n-input-number
                   v-model:value="batchSettings.recruitCount"
                   :min="10"
@@ -2584,7 +2649,7 @@
                   align-items: center;
                 "
               >
-                <label class="setting-label">按积分开箱目标</label>
+                <label class="setting-label">按积分开箱目标（仅定时任务用）</label>
                 <n-input-number
                   v-model:value="batchSettings.targetBoxPoints"
                   :min="1"
@@ -3441,6 +3506,7 @@ import {
   createTasksBottle,
   createTasksCampChallenge,
   createTasksDungeon,
+  createTasksDetect,
   createTasksFootball,
   // Task factories
   createTasksHangUp,
@@ -3780,6 +3846,48 @@ const warGuessList = ref([]);
 const warGuessLoading = ref(false);
 const warGuessCoin = ref(20);
 const selectedWarGuessLegionId = ref(null);
+/** 已保存的助威目标俱乐部名（定时任务日志用） */
+const warGuessPlanName = ref("");
+
+/**
+ * 月赛助威计划：定时任务没有弹窗可选俱乐部，所以把「目标俱乐部 + 拍手器数量」
+ * 存本地，定时任务直接复用这份计划。
+ */
+const WAR_GUESS_PLAN_KEY = "xyzw.warGuessPlan";
+const loadWarGuessPlan = () => {
+  try {
+    const saved = localStorage.getItem(WAR_GUESS_PLAN_KEY);
+    if (!saved) return;
+    const plan = JSON.parse(saved);
+    if (plan && plan.legionId) selectedWarGuessLegionId.value = plan.legionId;
+    if (plan && Number(plan.coins) > 0) warGuessCoin.value = Number(plan.coins);
+    if (plan && plan.legionName) warGuessPlanName.value = plan.legionName;
+  } catch (error) {
+    console.error("Failed to load war guess plan:", error);
+  }
+};
+const saveWarGuessPlan = () => {
+  try {
+    if (!selectedWarGuessLegionId.value) return;
+    const row = warGuessList.value.find(
+      (item) => String(item.id) === String(selectedWarGuessLegionId.value),
+    );
+    const name = row?.name || warGuessPlanName.value || "";
+    warGuessPlanName.value = name;
+    localStorage.setItem(
+      WAR_GUESS_PLAN_KEY,
+      JSON.stringify({
+        legionId: selectedWarGuessLegionId.value,
+        legionName: name,
+        coins: Number(warGuessCoin.value) || 1,
+      }),
+    );
+  } catch (error) {
+    console.error("Failed to save war guess plan:", error);
+  }
+};
+watch([selectedWarGuessLegionId, warGuessCoin], saveWarGuessPlan);
+loadWarGuessPlan();
 
 const formatPower = (power) => {
   if (!power) return "0";
@@ -3920,6 +4028,7 @@ const handleWarGuessCheer = async () => {
   // Close modal
   showWarGuessModal.value = false;
   // Call the batch function
+  saveWarGuessPlan();
   await batchWarGuessCheer(selectedWarGuessLegionId.value, warGuessCoin.value);
 };
 
@@ -4080,6 +4189,29 @@ const helperSettings = reactive({
   targetPoints: 1000,
 });
 
+/**
+ * 「资源 → 按积分开箱」的目标积分是本机设置（与「批量操作设置」里的
+ * targetBoxPoints 完全独立：后者只给定时任务用）。这里落 localStorage，
+ * 避免刷新页面回落到默认 1000，导致周活动/一键执行用错目标。
+ */
+const loadHelperSettings = () => {
+  try {
+    const saved = localStorage.getItem("batchHelperSettings");
+    if (!saved) return;
+    const parsed = JSON.parse(saved);
+    if (parsed && typeof parsed === "object") Object.assign(helperSettings, parsed);
+  } catch (error) {
+    console.error("Failed to load helper settings:", error);
+  }
+};
+const saveHelperSettings = () => {
+  try {
+    localStorage.setItem("batchHelperSettings", JSON.stringify(helperSettings));
+  } catch (error) {
+    console.error("Failed to save helper settings:", error);
+  }
+};
+
 const helperModalTitle = computed(() => {
   const titles = {
     box: "批量开宝箱",
@@ -4181,6 +4313,7 @@ const openBatchSettings = () => {
 
 // Load settings on component mount
 loadBatchSettings();
+loadHelperSettings();
 
 // ======================
 // Legacy Gift Feature
@@ -4303,7 +4436,12 @@ const taskGroupDefinitions = [
   {
     name: "monthly",
     label: "月度",
-    tasks: ["batchTopUpFish", "batchTopUpArena"],
+    tasks: ["batchTopUpFish", "batchTopUpArena", "batchWarGuessCheer"],
+  },
+  {
+    name: "detect",
+    label: "检测",
+    tasks: ["batchCheckHallVassal"],
   },
 ];
 
@@ -5290,6 +5428,7 @@ function getScheduledTask(taskName) {
     batchCampChallengePet,
     batchCampClaimTasks,
     batchApplyLegion,
+    batchWarGuessCheer,
     batcharenafight,
     batchTopUpFish,
     batchTopUpArena,
@@ -5309,6 +5448,7 @@ function getScheduledTask(taskName) {
     batchGenieSweep,
     batchBuyDreamItems,
     batchXuanwuBlessing,
+    batchCheckHallVassal,
   };
   if (!Object.hasOwn(tasks, taskName)) return undefined;
   // 定时任务走原始函数，避免被「给定时任务让位」的判断挡住自己
@@ -5371,6 +5511,20 @@ const verifyTaskDependencies = async (task) => {
     addLog({
       time: new Date().toLocaleTimeString(),
       message: `=== 定时任务 ${task.name} 缺少目标俱乐部ID ===`,
+      type: "error",
+    });
+    return false;
+  }
+
+  // 月赛助威定时任务默认由任务内部「按总热度最高自动选俱乐部」，
+  // 所以不再强制要求先保存计划；只在校验到拍手器数量缺失时提示。
+  if (
+    task.selectedTasks.includes("batchWarGuessCheer") &&
+    !(Number(warGuessCoin.value) > 0)
+  ) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `=== 定时任务 ${task.name} 的月赛助威拍手器数量无效（${warGuessCoin.value}），请先在「月赛助威」弹窗里设置 ===`,
       type: "error",
     });
     return false;
@@ -5499,6 +5653,16 @@ const executeScheduledTask = async (task, options = {}) => {
         continue;
       }
 
+      // 月赛助威只在决赛日窗口内开放（赛程表 / 每月最后一个周日 19:55 截止）
+      if (taskName === "batchWarGuessCheer" && !isWarGuessActivityOpen.value) {
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `跳过任务: 月赛助威（${warGuessActivityTip.value || "不在助威开放时间"}）`,
+          type: "warning",
+        });
+        continue;
+      }
+
       if (
         [
           "climbWeirdTower",
@@ -5540,6 +5704,14 @@ const executeScheduledTask = async (task, options = {}) => {
           await taskFunction(true);
         } else if (taskName === "batchApplyLegion") {
           await taskFunction(task.legionApplyTargetId);
+        } else if (taskName === "batchWarGuessCheer") {
+          // 定时任务默认口径：投给「当前总热度最高的俱乐部」，不需要事先手选
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `月赛助威：自动选择总热度最高的俱乐部，拍手器 ${warGuessCoin.value} 个`,
+            type: "info",
+          });
+          await taskFunction("auto", warGuessCoin.value);
         } else {
           await taskFunction();
         }
@@ -5604,6 +5776,56 @@ const enqueueScheduledTask = (task) => {
 const openHelperModal = (type) => {
   helperType.value = type;
   showHelperModal.value = true;
+};
+
+// ======================
+// 检测：客厅咸臣（酒瓶是否被别人占）
+// ======================
+const hallVassalRows = ref([]);
+const hallVassalChecking = ref(false);
+const hallVassalCaptured = computed(() =>
+  hallVassalRows.value.filter((row) => row.status === "captured"),
+);
+
+const runHallVassalCheck = async () => {
+  if (isRunning.value || selectedTokens.value.length === 0) return;
+  hallVassalChecking.value = true;
+  try {
+    const rows = await batchCheckHallVassal();
+    // 按账号选择顺序展示，避免结果顺序随连接完成顺序跳动
+    const order = new Map(selectedTokens.value.map((id, index) => [id, index]));
+    hallVassalRows.value = [...rows].sort(
+      (a, b) => (order.get(a.tokenId) ?? 999) - (order.get(b.tokenId) ?? 999),
+    );
+  } finally {
+    hallVassalChecking.value = false;
+  }
+};
+
+const copyHallVassalResult = async () => {
+  const text = hallVassalRows.value
+    .map((row) =>
+      [
+        row.name,
+        row.statusText,
+        row.bossId > 0
+          ? row.bossName
+            ? `咸主:${row.bossName}(${row.bossId})`
+            : `咸主ID:${row.bossId}`
+          : "",
+        row.servantCount ? `咸臣:${row.servantCount}` : "",
+        row.bossGold ? `贡献:${row.bossGold}` : "",
+      ]
+        .filter(Boolean)
+        .join(" | "),
+    )
+    .join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    message.success("已复制客厅检测结果");
+  } catch {
+    message.warning("复制失败，请手动选中表格内容复制");
+  }
 };
 
 // 批量功法残卷赠送相关方法
@@ -5830,6 +6052,7 @@ const executeHelper = () => {
     }
   }
   showHelperModal.value = false;
+  saveHelperSettings();
   if (helperType.value === "box") {
     batchOpenBox();
   } else if (helperType.value === "fish") {
@@ -6912,6 +7135,9 @@ const {
 const tasksBottle = guardTaskModule(createTasksBottle(createTaskDeps()));
 const { resetBottles, batchlingguanzi } = tasksBottle;
 
+const tasksDetect = guardTaskModule(createTasksDetect(createTaskDeps()));
+const { batchCheckHallVassal } = tasksDetect;
+
 const tasksTower = guardTaskModule(createTasksTower(createTaskDeps()));
 const {
   climbTower,
@@ -7112,12 +7338,12 @@ const weeklyActivityPlanMap = {
   招募周: {
     values: ["batchWeeklyFreeShop", "batchRecruit"],
     label: "限时商店免费资源 + 批量招募",
-    hint: "先领限时商店的免费资源，再按批量设置里的招募次数招募",
+    hint: "先领限时商店的免费资源，再按「资源 → 批量招募」里设置的次数招募",
   },
   宝箱周: {
     values: ["batchWeeklyFreeShop", "batchOpenBoxByPoints"],
     label: "限时商店免费资源 + 按积分开箱",
-    hint: "先领限时商店的免费资源，再按批量设置里的目标积分开箱",
+    hint: "先领限时商店的免费资源，再按「资源 → 按积分开箱」里设置的目标积分开箱",
   },
 };
 const currentWeeklyActivity = computed(
@@ -7151,10 +7377,15 @@ const batchWeeklyAll = async () => {
     }
     addLog({
       time: new Date().toLocaleTimeString(),
-      message: `=== 周活动：当前是${week}，执行「${weeklyTaskLabel(taskName)}」 ===`,
+      message: `=== 周活动：当前是${week}，执行「${weeklyTaskLabel(taskName)}」${weeklyTaskSettingNote(taskName)} ===`,
       type: "info",
     });
-    await fn();
+    // 周活动里的按积分开箱 / 批量招募固定走「资源」页对应的设置
+    // （helperSettings.targetPoints / helperSettings.count），显式传 false，
+    // 避免落到定时任务口径的 batchSettings.targetBoxPoints / recruitCount。
+    if (taskName === "batchOpenBoxByPoints" || taskName === "batchRecruit")
+      await fn(false);
+    else await fn();
   }
 };
 
@@ -7164,6 +7395,15 @@ const weeklyTaskLabel = (taskName) => {
   if (taskName === "batchGoldShopFree") return "金砖商店免费金砖";
   if (taskName === "batchJianghuShop") return "江湖黑市采购";
   return taskName;
+};
+
+/** 周活动执行时附带的设置来源说明（让日志能看出用的是哪套数量/目标） */
+const weeklyTaskSettingNote = (taskName) => {
+  if (taskName === "batchOpenBoxByPoints")
+    return `（目标积分 ${helperSettings.targetPoints}，来自「资源 → 按积分开箱」）`;
+  if (taskName === "batchRecruit")
+    return `（招募次数 ${helperSettings.count}，来自「资源 → 批量招募」）`;
+  return "";
 };
 
 // 营地挑战模式选择
@@ -7440,6 +7680,36 @@ const stopBatch = () => {
   font-size: 12px;
   line-height: 1.6;
   color: #6b7280;
+}
+
+.hall-vassal-table {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.hall-vassal-head,
+.hall-vassal-row {
+  display: flex;
+  gap: 8px;
+  padding: 6px 10px;
+}
+
+.hall-vassal-head {
+  background: #f8fafc;
+  font-weight: 600;
+  color: #374151;
+}
+
+.hall-vassal-row {
+  border-top: 1px solid #f1f5f9;
+  color: #4b5563;
+}
+
+.hall-vassal-captured {
+  background: #fff7ed;
+  color: #b45309;
 }
 
 .jianghu-shop-panel {

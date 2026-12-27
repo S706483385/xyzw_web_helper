@@ -56,6 +56,7 @@ export const availableTasks = [
   { label: "营地挑战宠物", value: "batchCampChallengePet" },
   { label: "领取营地任务奖励", value: "batchCampClaimTasks" },
   { label: "批量申请俱乐部", value: "batchApplyLegion" },
+  { label: "月赛助威（默认投总热度最高俱乐部）", value: "batchWarGuessCheer" },
   { label: "一键竞技场战斗3次", value: "batcharenafight" },
   { label: "赛事-一键预约赛事活动", value: "batchAppointPkRoom" },
   { label: "赛事-一键逐鹿盐山竞猜", value: "batchApexGuess" },
@@ -86,6 +87,7 @@ export const availableTasks = [
   { label: "一键扫荡灯神", value: "batchGenieSweep" },
   { label: "一键购买梦境商品", value: "batchBuyDreamItems" },
   { label: "一键玄武赐福", value: "batchXuanwuBlessing" },
+  { label: "检测客厅咸主（是否被抓成咸臣）", value: "batchCheckHallVassal" },
 ];
 
 // 月度任务目标
