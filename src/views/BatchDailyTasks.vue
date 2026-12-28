@@ -1125,6 +1125,296 @@
                   <b>bossId &gt; 0</b> 时显示咸主头像（= 已被抓成咸臣）。
                   「咸臣」列是角色 <b>feudatory</b> 的条数（自己抓到的咸臣）。
                 </div>
+
+                <n-divider style="margin: 4px 0" />
+
+                <n-space>
+                  <n-button
+                    size="small"
+                    @click="runBriefReport"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    :loading="briefChecking"
+                  >
+                    查看咸鱼简报
+                  </n-button>
+                  <n-button
+                    size="small"
+                    secondary
+                    @click="copyBriefReport"
+                    :disabled="briefRows.length === 0"
+                  >
+                    复制简报
+                  </n-button>
+                  <n-tag v-if="briefRows.length" size="small" type="info">
+                    {{ briefRows.length }} 个账号
+                  </n-tag>
+                </n-space>
+                <div class="hall-vassal-table" v-if="briefRows.length">
+                  <div class="hall-vassal-head">
+                    <span style="flex: 1.1">账号</span>
+                    <span style="flex: 0.55">VIP</span>
+                    <span style="flex: 0.9">金砖</span>
+                    <span style="flex: 0.9">招募令</span>
+                    <span style="flex: 0.9">黄金鱼竿</span>
+                    <span style="flex: 1">宝箱总积分</span>
+                    <span style="flex: 0.85">图鉴积分</span>
+                    <span style="flex: 0.9">战力</span>
+                    <span style="flex: 0.65">明细</span>
+                  </div>
+                  <template v-for="row in briefRows" :key="row.tokenId">
+                    <div class="hall-vassal-row">
+                      <span style="flex: 1.1">{{ row.name }}</span>
+                      <span style="flex: 0.55">{{ row.error ? "-" : `V${row.vip}` }}</span>
+                      <span style="flex: 0.9">{{ row.error ? "-" : fmtBrief(row.diamond) }}</span>
+                      <span style="flex: 0.9">{{ row.error ? row.error : row.recruit }}</span>
+                      <span style="flex: 0.9">{{ row.error ? "-" : row.goldRod }}</span>
+                      <span style="flex: 1">{{ row.error ? "-" : row.boxPointsTotal }}</span>
+                      <span style="flex: 0.85">{{ row.error ? "-" : fmtBrief(row.bookPoint) }}</span>
+                      <span style="flex: 0.9">{{ row.error ? "-" : fmtBrief(row.power) }}</span>
+                      <span style="flex: 0.65">
+                        <n-button
+                          v-if="!row.error"
+                          text
+                          size="tiny"
+                          type="primary"
+                          @click="toggleBriefDetail(row.tokenId)"
+                        >
+                          {{ expandedBriefId === row.tokenId ? "收起" : "展开" }}
+                        </n-button>
+                        <span v-else>-</span>
+                      </span>
+                    </div>
+                    <div
+                      v-if="!row.error && expandedBriefId === row.tokenId"
+                      class="brief-detail"
+                    >
+                      <div
+                        v-for="it in row.items"
+                        :key="it.key"
+                        class="brief-detail-item"
+                        :class="{ unknown: !it.known }"
+                      >
+                        <span class="brief-detail-label">{{ it.label }}</span>
+                        <span class="brief-detail-value">
+                          {{ it.known ? `x${fmtBrief(it.value)}` : "待确认" }}
+                        </span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">宝箱总积分</span>
+                        <span class="brief-detail-value">{{ row.boxPointsTotal }}</span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">箱库存</span>
+                        <span class="brief-detail-value">
+                          木{{ row.boxCounts?.[2001] || 0 }} 青{{ row.boxCounts?.[2002] || 0 }}
+                          金{{ row.boxCounts?.[2003] || 0 }} 铂{{ row.boxCounts?.[2004] || 0 }}
+                        </span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">宝箱积分（服务端）</span>
+                        <span class="brief-detail-value">x{{ fmtBrief(row.boxPoint) }}</span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">主线关卡</span>
+                        <span class="brief-detail-value">第{{ row.level }}关</span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">咸将塔</span>
+                        <span class="brief-detail-value">ID {{ row.tower }}</span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">十殿阎罗</span>
+                        <span class="brief-detail-value">第{{ row.nightmareLevel }}关</span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">图鉴积分</span>
+                        <span class="brief-detail-value">x{{ fmtBrief(row.bookPoint) }}</span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">普通卡</span>
+                        <span class="brief-detail-value">x{{ row.cardNormal }}</span>
+                      </div>
+                      <div class="brief-detail-item">
+                        <span class="brief-detail-label">彩卡</span>
+                        <span class="brief-detail-value">x{{ row.cardColor }}</span>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+                <div class="pkroom-hint">
+                  <b>宝箱总积分</b> 与「批量日常 → 按积分开箱」同一套算法：
+                  木质宝箱 ×1 + 青铜宝箱 ×10 + 黄金宝箱 ×20 + 铂金宝箱 ×50（不含钻石宝箱）。
+                  其余主列：金砖 = <b>role.diamond</b>、招募令 = 道具 1001、
+                  黄金鱼竿 = 道具 1012、图鉴积分 = <b>book.bookPoint</b>、VIP = <b>role.vip</b>。
+                  点「展开」能看到该账号全部道具的明细，日志里还有一行完整的 id:数量 清单。
+                </div>
+
+                <n-divider style="margin: 4px 0" />
+
+                <n-space>
+                  <n-button
+                    size="small"
+                    type="primary"
+                    @click="runFishReadiness"
+                    :disabled="isRunning || selectedTokens.length === 0"
+                    :loading="fishChecking"
+                  >
+                    能否拿鱼（消耗活动）
+                  </n-button>
+                  <n-button
+                    size="small"
+                    secondary
+                    @click="copyFishResult"
+                    :disabled="fishRows.length === 0"
+                  >
+                    复制评估
+                  </n-button>
+                  <n-tag v-if="fishRows.length" size="small" type="info">
+                    {{ fishRows.length }} 个账号
+                  </n-tag>
+                  <span class="fish-sub" style="display: inline-flex; align-items: center; gap: 6px">
+                    图鉴按面板对照表自动推算，额外追加
+                    <n-input-number
+                      v-model:value="atlasSteps"
+                      size="tiny"
+                      :min="0"
+                      :max="30"
+                      :step="1"
+                      style="width: 80px"
+                    />
+                    档（1 档 = 50 积分，默认 0）
+                  </span>
+                </n-space>
+                <div class="hall-vassal-table" v-if="fishRows.length">
+                  <div class="hall-vassal-head">
+                    <span style="flex: 1">账号</span>
+                    <span style="flex: 0.5">VIP</span>
+                    <span style="flex: 0.85">图鉴积分</span>
+                    <span style="flex: 0.95">招募令</span>
+                    <span style="flex: 1">宝箱积分</span>
+                    <span style="flex: 1.1">金鱼竿(含补)</span>
+                    <span style="flex: 0.9">金砖</span>
+                    <span style="flex: 2">结论</span>
+                  </div>
+                  <div
+                    v-for="row in fishRows"
+                    :key="row.tokenId"
+                    class="hall-vassal-row"
+                    :class="{
+                      'hall-vassal-captured': row.verdict === 'short',
+                    }"
+                  >
+                    <span style="flex: 1">{{ row.name }}</span>
+                    <span v-if="row.error" style="flex: 8.3">{{ row.error }}</span>
+                    <template v-else>
+                      <span style="flex: 0.5">
+                        V{{ row.vip }}
+                        <span class="fish-sub">黑市{{ row.rounds }}轮</span>
+                      </span>
+                      <span style="flex: 0.85">
+                        {{ row.bookPoint }}
+                        <span class="fish-sub"
+                          >→{{ row.atlasTarget }}（+{{ row.atlasSteps }}档）</span
+                        >
+                        <span class="fish-sub"
+                          >+{{ fmtBrief(row.atlasIncomeDiamond) }}砖/+{{ row.atlasIncomeRecruit }}招</span
+                        >
+                      </span>
+                      <span style="flex: 0.95">
+                        {{ row.recruit }}
+                        <span class="fish-sub">+{{ row.recruitTotal - row.recruit }}/需4000</span>
+                        <n-tag
+                          size="tiny"
+                          :type="fishTagType(row.detail, 'recruit')"
+                          >{{ fishTagText(row.detail, "recruit") }}</n-tag
+                        >
+                      </span>
+                      <span style="flex: 1">
+                        {{ row.boxPoints }}
+                        <span class="fish-sub">+{{ row.boxIncome }}/需4.3万</span>
+                        <n-tag
+                          size="tiny"
+                          :type="fishTagType(row.detail, 'boxPoints')"
+                          >{{ fishTagText(row.detail, "boxPoints") }}</n-tag
+                        >
+                      </span>
+                      <span style="flex: 1.1">
+                        {{ row.goldRod }}
+                        <span class="fish-sub"
+                          >+黑市{{ row.topUpRodMax }}+限内直购{{ row.directRodsUnderCap
+                          }}={{ row.rodUnderCap }}</span
+                        >
+                        <span class="fish-sub">需备{{ row.rodNeedSafe }}（1750钓鱼）</span>
+                        <n-tag
+                          size="tiny"
+                          :type="fishTagType(row.detail, 'goldRod')"
+                          >{{ fishTagText(row.detail, "goldRod") }}</n-tag
+                        >
+                        <n-tag v-if="row.overspendDiamond > 0" size="tiny" type="warning">
+                          超支{{ fmtBrief(row.overspendDiamond) }}
+                        </n-tag>
+                      </span>
+                      <span style="flex: 0.9">
+                        {{ fmtBrief(row.diamond) }}
+                        <span class="fish-sub">池{{ fmtBrief(row.diamondPool) }}</span>
+                        <span v-if="row.overspendDiamond > 0" class="fish-sub">
+                          需花{{ fmtBrief(row.overDiamond) }}
+                        </span>
+                        <n-tag
+                          size="tiny"
+                          :type="fishTagType(row.detail, 'diamond')"
+                          >{{ fishTagText(row.detail, "diamond") }}</n-tag
+                        >
+                      </span>
+                      <span style="flex: 2">
+                        <n-tag
+                          v-if="row.verdict === 'safe-over'"
+                          size="tiny"
+                          type="warning"
+                          style="margin-right: 4px"
+                          >资源够·超50万上限</n-tag
+                        >
+                        <n-tag
+                          v-else-if="row.verdict === 'safe'"
+                          size="tiny"
+                          type="success"
+                          style="margin-right: 4px"
+                          >50万内稳拿</n-tag
+                        >
+                        {{ row.verdictText }}
+                      </span>
+                    </template>
+                  </div>
+                </div>
+                <div class="pkroom-hint">
+                  「拿鱼」= 元旦 / 端午 / 中秋 的消耗活动（一年三次），本质是四项消耗任务：
+                  <b>招募令 · 宝箱积分 · 金鱼竿 · 金砖</b>。两条线：
+                  <b>100% 线 = 1050 档任务目标</b>（招募 4000 / 宝箱积分 10 万 / 钓鱼 1750 次 / 金砖消耗 50 万），
+                  <b>入场线 = 99 档赌鱼</b>（招募 3330 / 宝箱本金 2 万 / 鱼竿 550 / 金砖 19 万）。
+                  注意：<b>1450 / 1750 是「钓鱼次数」，不是入场竿数</b>。钓鱼本身 11.11% 概率返金鱼竿，
+                  所以做 1750 次任务实际只需备 <b>1558 根</b>（1600 次只需 1424 根），
+                  入场竿 = 需备竿 − 7 天黑市能买的 − 用金砖直购的（原价 600 金砖/根）。<br />
+                  活动 7 天自身会产出资源，已计入「+可产出」列：
+                  招募 +670（道具 500 + 钓鱼 170）、宝箱积分 +2.1 万（宝箱周再 +2000）、
+                  金砖 +23 万（道具 11 万 + 罐子 1.4 万 + 宝箱任务 7 万 + 月任务 0.6 万 + 宝箱周 3 万）。
+                  所以金砖只看「池子」是否够 50 万，入场只要 27 万左右；宝箱 10 万积分实际只需 4.3 万本金。<br />
+                  · <b>VIP</b> → 日常黑市每日刷新次数（游戏面板等级表）：
+                  V0 = 2 次，V1-2 = 3，V3-4 = 4，V5-6 = 5，V7-8 = 6，V9-10 = 7，
+                  V11-12 = 8，V13-14 = 9，V15-16 = 10，V17 = 11，V18 = 12（超过 V18 按 12 保守算）。
+                  每轮固定 <b>5 根黄金鱼竿 = 2000 金砖</b>；每天前 <b>2 次刷新免费</b>，
+                  超出的刷新每次再花 <b>100 金砖</b>（活动 7 天共 14 轮免费刷新额度，按整轮买）。
+                  表里「金鱼竿(含补)」= 现有竿 + 黑市可补竿 + <b>50 万消耗上限内</b>能直购的竿，
+                  三项加起来不够需备竿时会打「超支」标签，明确标出<b>多买几根原价竿、要多掏多少金砖</b>
+                  （金砖池够就没问题，只是会越过 50 万消耗上限）。<br />
+                  · <b>图鉴积分</b>（book.bookPoint）：每 50 分一档，过档奖励
+                  <b>金砖 = 3600 + 200×档数</b>（2600 分起封顶 1 万）、
+                  <b>招募 = 100 + 20×⌊档数/3⌋</b>（3250 分起封顶 400），
+                  全部档位只到 4000 分。推进档数按<b>面板对照表</b>自动推算
+                  （1400→2000、1600→2200、1800→2300、2000→2400、2200→2500、2300→2650、
+                  2500→2800、2600→2900、2800→3050、3000→3200、3200→3350、3400→3500，
+                  表外低于 1400 按 +600 保守估，超过 3400 按 3500 算），
+                  需要更乐观再手填「额外追加档数」。图鉴已 ≥4000 分时收益为 0，只能靠自己备。
+                </div>
               </n-space>
             </n-tab-pane>
           </n-tabs>
@@ -5802,8 +6092,146 @@ const runHallVassalCheck = async () => {
   }
 };
 
-const copyHallVassalResult = async () => {
-  const text = hallVassalRows.value
+// 咸鱼简报（仓库右下角那份）
+const briefRows = ref([]);
+const briefChecking = ref(false);
+
+const fmtBrief = (value) => {
+  const n = Number(value) || 0;
+  if (Math.abs(n) >= 1e8) return `${(n / 1e8).toFixed(2)}亿`;
+  if (Math.abs(n) >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
+  return String(n);
+};
+
+const runBriefReport = async () => {
+  if (isRunning.value || selectedTokens.value.length === 0) return;
+  briefChecking.value = true;
+  try {
+    const rows = await batchBriefReport();
+    const order = new Map(selectedTokens.value.map((id, index) => [id, index]));
+    briefRows.value = [...rows].sort(
+      (a, b) => (order.get(a.tokenId) ?? 999) - (order.get(b.tokenId) ?? 999),
+    );
+    expandedBriefId.value = null;
+  } finally {
+    briefChecking.value = false;
+  }
+};
+
+const expandedBriefId = ref(null);
+const toggleBriefDetail = (tokenId) => {
+  expandedBriefId.value = expandedBriefId.value === tokenId ? null : tokenId;
+};
+
+// ===== 能否拿鱼（消耗活动：元旦 / 端午 / 中秋）=====
+const fishRows = ref([]);
+const fishChecking = ref(false);
+/** 图鉴额外追加档数（1 档 = 50 积分）；预测档位已按面板对照表自动算，这里默认 0 */
+const atlasSteps = ref(0);
+
+const runFishReadiness = async () => {
+  if (isRunning.value || selectedTokens.value.length === 0) return;
+  fishChecking.value = true;
+  try {
+    const rows = await batchFishReadiness({ atlasSteps: atlasSteps.value });
+    const order = new Map(selectedTokens.value.map((id, index) => [id, index]));
+    fishRows.value = [...rows].sort(
+      (a, b) => (order.get(a.tokenId) ?? 999) - (order.get(b.tokenId) ?? 999),
+    );
+  } finally {
+    fishChecking.value = false;
+  }
+};
+
+/** 某一项资源的达标标签类型 */
+const fishItem = (detail, key) =>
+  (detail || []).find((d) => d.key === key) || null;
+
+const fishTagType = (detail, key) => {
+  const it = fishItem(detail, key);
+  if (!it) return "default";
+  if (it.safeOk) return "success";
+  if (it.canOverspend) return "warning";
+  if (it.entryOk) return "warning";
+  return "error";
+};
+
+const fishTagText = (detail, key) => {
+  const it = fishItem(detail, key);
+  if (!it) return "-";
+  if (it.safeOk) return "稳";
+  // 金鱼竿：上限内凑不够但金砖够超支买 → 明确写「超 N 根」
+  if (it.canOverspend) return `超${it.rodShortUnderCap}根`;
+  if (it.entryOk) return "入场";
+  return `差${it.entryGap}`;
+};
+
+const copyFishResult = async () => {
+  const text = fishRows.value
+    .map((row) =>
+      row.error
+        ? `${row.name} | 评估失败: ${row.error}`
+        : [
+            row.name,
+            `VIP${row.vip}(黑市${row.rounds}轮/日)`,
+            `图鉴积分 ${row.bookPoint}→${row.atlasTarget}（+${row.atlasSteps}档，+${row.atlasIncomeDiamond}金砖/+${row.atlasIncomeRecruit}招募）`,
+            `招募令 ${row.recruit}（可产出 ${row.recruitTotal - row.recruit}）`,
+            `宝箱积分 ${row.boxPoints}（可产出 ${row.boxIncome}）`,
+            `金鱼竿 ${row.goldRod}（+黑市${row.topUpRodMax}+限内直购${row.directRodsUnderCap}=${row.rodUnderCap}，需备${row.rodNeedSafe}根/1750钓鱼）`,
+            row.overspendDiamond > 0
+              ? `超 50 万上限：多买 ${row.rodShortUnderCap} 根原价竿，额外 ${row.overspendDiamond} 金砖，合计 ${row.overDiamond}（金砖池 ${row.diamondPool}${row.canOverspend ? " 够" : " 不够"}）`
+              : "无需超支",
+            `金砖 ${row.diamond}（池 ${row.diamondPool}，含活动产出23万+图鉴${row.atlasIncomeDiamond}）`,
+            row.verdictText,
+          ].join(" | "),
+    )
+    .join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    message.success("已复制拿鱼评估");
+  } catch {
+    message.warning("复制失败，请手动选中表格内容复制");
+  }
+};
+
+const copyBriefReport = async () => {
+  const text = briefRows.value
+    .map((row) =>
+      row.error
+        ? `${row.name} | 读取失败: ${row.error}`
+        : [
+            row.name,
+            `VIP${row.vip}`,
+            `金砖 ${fmtBrief(row.diamond)}`,
+            `招募令 ${row.recruit}`,
+            `黄金鱼竿 ${row.goldRod}`,
+            `宝箱总积分 ${row.boxPointsTotal}`,
+            `图鉴积分 ${fmtBrief(row.bookPoint)}`,
+            `战力 ${fmtBrief(row.power)}`,
+            `主线关卡 第${row.level}关`,
+            `咸将塔 ID${row.tower}`,
+            `十殿阎罗 第${row.nightmareLevel}关`,
+            `金币 ${fmtBrief(row.gold)}`,
+            `宝箱积分 ${fmtBrief(row.boxPoint)}`,
+            `普通卡 ${row.cardNormal}`,
+            `彩卡 ${row.cardColor}`,
+            `咸主 ${row.bossId > 0 ? row.bossId : "无"}`,
+            `咸臣 ${row.servantCount}`,
+            ...(row.items || []).map((it) =>
+              it.known ? `${it.label} ${fmtBrief(it.value)}` : `${it.label} 待确认`,
+            ),
+          ].join(" | "),
+    )
+    .join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    message.success("已复制咸鱼简报");
+  } catch {
+    message.warning("复制失败，请手动选中表格内容复制");
+  }
+};
+
+const copyHallVassalResult = async () => {  const text = hallVassalRows.value
     .map((row) =>
       [
         row.name,
@@ -7136,7 +7564,7 @@ const tasksBottle = guardTaskModule(createTasksBottle(createTaskDeps()));
 const { resetBottles, batchlingguanzi } = tasksBottle;
 
 const tasksDetect = guardTaskModule(createTasksDetect(createTaskDeps()));
-const { batchCheckHallVassal } = tasksDetect;
+const { batchCheckHallVassal, batchBriefReport, batchFishReadiness } = tasksDetect;
 
 const tasksTower = guardTaskModule(createTasksTower(createTaskDeps()));
 const {
@@ -7710,6 +8138,48 @@ const stopBatch = () => {
 .hall-vassal-captured {
   background: #fff7ed;
   color: #b45309;
+}
+
+/* 咸鱼简报展开明细 */
+.brief-detail {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px 10px;
+  padding: 8px 10px 10px;
+  border-top: 1px dashed #e5e7eb;
+  background: #fafafa;
+}
+
+.brief-detail-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #fff;
+  border: 1px solid #eef2f7;
+}
+
+.brief-detail-item.unknown {
+  border-style: dashed;
+  color: #9ca3af;
+}
+
+.brief-detail-label {
+  color: #4b5563;
+}
+
+.brief-detail-value {
+  font-weight: 600;
+  color: #111827;
+}
+
+/* 能否拿鱼表格里的次要说明（黑市轮数 / 图鉴修正） */
+.fish-sub {
+  display: block;
+  font-size: 11px;
+  color: #9ca3af;
+  line-height: 1.2;
 }
 
 .jianghu-shop-panel {
